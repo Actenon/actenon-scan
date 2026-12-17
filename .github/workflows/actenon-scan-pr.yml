@@ -76,7 +76,7 @@ jobs:
           echo "$CHANGED" > /tmp/changed-files.txt
           actenon-scan scan . --changed-only origin/${{ github.base_ref }} \
             --format markdown --fail-on none --output /tmp/scan-report.md \
-            --no-cache 2>&1 || true
+            --no-cache
 
           # Check if the report has findings.
           if grep -q "findings in\|consequential actions" /tmp/scan-report.md; then
