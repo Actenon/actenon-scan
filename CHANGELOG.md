@@ -28,6 +28,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [1.6.0] — unreleased (release candidate)
 
+### Fixed
+- Guards in statically unexecuted Python regions no longer suppress findings,
+  including short-circuited boolean operands, constant branches, empty loops,
+  conditional expressions, and comprehensions.
+
 ### Added
 - `normalise_path` is exported from `actenon_scan.authority` so runtime enforcement can spell filesystem
   resources the same way the extractor does. The private `_normalise_path` name remains.

@@ -107,7 +107,10 @@ def check_guard(
         return GuardCheckResult(guarded=False)
 
     # Check dominance: does the guard lie on every path to the sink?
-    dominating_guards = [g for g in guard_calls if _dominates(g, sink_line, parent_map, func_node)]
+    dominating_guards = [
+        g for g in guard_calls
+        if _dominates(g, sink_line, parent_map, func_node, sink_node)
+    ]
 
     if not dominating_guards:
         # A guard exists but does not dominate — treat as no guard
@@ -417,6 +420,7 @@ def _dominates(
     sink_line: int,
     parent_map: dict[int, ast.AST],
     func_node: ast.AST,
+    sink_node: ast.Call | None = None,
 ) -> bool:
     """Check if a guard call dominates the sink (lies on every path to it).
 
@@ -425,11 +429,15 @@ def _dominates(
       - inside an `else`/`orelse` the sink is not in
       - inside an `except` handler or `finally` the sink is not in
       - inside a nested FunctionDef, AsyncFunctionDef or Lambda
-      - guarded by a statically-false test: `if False`, `if 0`, `if None`
+      - guarded from a statically unexecuted branch, loop, boolean operand,
+        conditional expression or comprehension
       - inside a `try` body whose `except` handler swallows exceptions
         (Work Order 1.5: catches a broad type with an empty or pass-only
         body and no re-raise). This defeats an assert-style guard's raise.
     """
+    if _is_in_dead_region(guard, parent_map, func_node):
+        return False
+
     guard_line = guard.lineno
 
     # Walk ancestors of the guard to check for non-dominating contexts
@@ -437,36 +445,56 @@ def _dominates(
     while current is not None and current is not func_node:
         if isinstance(current, ast.If):
             # Check if the test is statically false
-            if _is_statically_false(current.test):
-                return False
             # Check if the guard is in the if body or else branch
-            guard_in_body = _is_in_subtree(current.body, guard_line)
-            guard_in_orelse = _is_in_subtree(current.orelse, guard_line)
-            if guard_in_body and not _is_in_subtree(current.body, sink_line):
+            guard_in_body = _node_in_subtree(current.body, guard) or (
+                sink_node is None and _is_in_subtree(current.body, guard_line)
+            )
+            guard_in_orelse = _node_in_subtree(current.orelse, guard) or (
+                sink_node is None and _is_in_subtree(current.orelse, guard_line)
+            )
+            sink_in_body = _node_in_subtree(current.body, sink_node) if sink_node else _is_in_subtree(current.body, sink_line)
+            sink_in_orelse = _node_in_subtree(current.orelse, sink_node) if sink_node else _is_in_subtree(current.orelse, sink_line)
+            truth = _literal_truth(current.test)
+            if guard_in_body and not sink_in_body and truth is not True:
                 return False
-            if guard_in_orelse and not _is_in_subtree(current.orelse, sink_line):
+            if guard_in_orelse and not sink_in_orelse and truth is not False:
                 return False
 
         elif isinstance(current, ast.ExceptHandler):
             # Guard is in an except handler — sink must also be in the same handler
-            if not _line_in_node(current, sink_line):
+            if not (
+                _node_in_subtree([current], sink_node)
+                if sink_node is not None
+                else _line_in_node(current, sink_line)
+            ):
                 return False
 
         elif isinstance(current, ast.Try):
             # If guard is in finalbody, sink must be in finalbody too
-            if current.finalbody and guard in current.finalbody:
-                if not _is_in_subtree(current.finalbody, sink_line):
+            if current.finalbody and _node_in_subtree(current.finalbody, guard):
+                if not (
+                    _node_in_subtree(current.finalbody, sink_node)
+                    if sink_node is not None
+                    else _is_in_subtree(current.finalbody, sink_line)
+                ):
                     return False
             # Work Order 1.5: if guard is in the try body, check whether
             # any except handler swallows exceptions (defeats assert-style
             # guards that raise). A swallowing handler catches a broad
             # exception type and has an empty or pass-only body with no
             # re-raise.
-            if current.body and _is_in_subtree(current.body, guard_line):
+            if current.body and (
+                _node_in_subtree(current.body, guard)
+                or (sink_node is None and _is_in_subtree(current.body, guard_line))
+            ):
                 # Only flag if the sink is NOT in the try body (i.e.,
                 # the sink runs after the try block, so a swallowed
                 # exception means the guard's raise didn't stop execution).
-                if not _is_in_subtree(current.body, sink_line):
+                if not (
+                    _node_in_subtree(current.body, sink_node)
+                    if sink_node is not None
+                    else _is_in_subtree(current.body, sink_line)
+                ):
                     for handler in current.handlers:
                         if _except_handler_swallows(handler):
                             return False
@@ -515,11 +543,103 @@ def _except_handler_swallows(handler: ast.ExceptHandler) -> bool:
     return True
 
 
-def _is_statically_false(test: ast.expr) -> bool:
-    """Check if a test condition is statically false (if False, if 0, if None)."""
-    if isinstance(test, ast.Constant):
-        return test.value in (False, 0, None)
+def _is_in_dead_region(
+    guard: ast.Call,
+    parent_map: dict[int, ast.AST],
+    func_node: ast.AST,
+) -> bool:
+    """Return whether Python control flow can never evaluate this guard call."""
+    current = parent_map.get(id(guard))
+    while current is not None and current is not func_node:
+        if isinstance(current, ast.If):
+            truth = _literal_truth(current.test)
+            if truth is False and _node_in_subtree(current.body, guard):
+                return True
+            if truth is True and _node_in_subtree(current.orelse, guard):
+                return True
+        elif isinstance(current, ast.IfExp):
+            truth = _literal_truth(current.test)
+            if truth is False and _node_in_subtree([current.body], guard):
+                return True
+            if truth is True and _node_in_subtree([current.orelse], guard):
+                return True
+        elif isinstance(current, ast.While):
+            if _literal_truth(current.test) is False and _node_in_subtree(current.body, guard):
+                return True
+        elif isinstance(current, (ast.For, ast.AsyncFor)):
+            if _is_statically_empty_iterable(current.iter) and _node_in_subtree(current.body, guard):
+                return True
+        elif isinstance(current, ast.BoolOp):
+            for index, value in enumerate(current.values):
+                if not _node_in_subtree([value], guard):
+                    continue
+                for preceding in current.values[:index]:
+                    truth = _literal_truth(preceding)
+                    if (
+                        isinstance(current.op, ast.And) and truth is False
+                    ) or (
+                        isinstance(current.op, ast.Or) and truth is True
+                    ):
+                        return True
+                break
+        elif isinstance(current, (ast.ListComp, ast.SetComp, ast.GeneratorExp, ast.DictComp)):
+            if _comprehension_guard_is_dead(guard, current):
+                return True
+        current = parent_map.get(id(current))
     return False
+
+
+def _literal_truth(node: ast.expr) -> bool | None:
+    """Evaluate truth only for Python literals; unknown expressions stay unknown."""
+    try:
+        return bool(ast.literal_eval(node))
+    except (ValueError, TypeError, SyntaxError, MemoryError, RecursionError):
+        return None
+
+
+def _is_statically_empty_iterable(node: ast.expr) -> bool:
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "range":
+        if node.keywords:
+            return False
+        try:
+            args = [ast.literal_eval(arg) for arg in node.args]
+            if not args or any(type(arg) is not int for arg in args):
+                return False
+            return len(range(*args)) == 0
+        except (ValueError, TypeError, SyntaxError, OverflowError, MemoryError):
+            return False
+    try:
+        value = ast.literal_eval(node)
+    except (ValueError, TypeError, SyntaxError, MemoryError, RecursionError):
+        return False
+    return isinstance(value, (str, bytes, tuple, list, set, frozenset, dict)) and not value
+
+
+def _comprehension_guard_is_dead(guard: ast.Call, node: ast.AST) -> bool:
+    generators = node.generators
+    prefix_dead = False
+    for generator in generators:
+        if _node_in_subtree([generator.iter], guard):
+            return prefix_dead
+        if _is_statically_empty_iterable(generator.iter):
+            prefix_dead = True
+        for condition in generator.ifs:
+            if _node_in_subtree([condition], guard):
+                return prefix_dead
+            if _literal_truth(condition) is False:
+                prefix_dead = True
+
+    outputs = [node.elt] if isinstance(node, (ast.ListComp, ast.SetComp, ast.GeneratorExp)) else [node.key, node.value]
+    return _node_in_subtree(outputs, guard) and prefix_dead
+
+
+def _node_in_subtree(nodes: list[ast.AST], target: ast.AST | None) -> bool:
+    """Use node identity, not line ranges, when locating a call in a region."""
+    return target is not None and any(
+        child is target
+        for node in nodes
+        for child in ast.walk(node)
+    )
 
 
 def _is_in_subtree(stmts: list, line: int) -> bool:
