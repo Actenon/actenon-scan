@@ -30,6 +30,9 @@ on:
         description: "Release tag to advance v1 to (e.g. v1.3.0)"
         required: true
 
+permissions:
+  contents: read
+
 jobs:
   release-gate:
     name: Release gate (verify Action at ${{ github.event.release.tag_name || inputs.tag }})
@@ -50,7 +53,7 @@ jobs:
       # Work Order 1.10, Item 2 approach (i): checkout at the released tag,
       # then uses: ./ resolves to the released Action code.
       - name: Checkout at released tag
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ steps.tag.outputs.tag }}
           fetch-depth: 0
@@ -322,7 +325,7 @@ jobs:
       contents: write
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
 
@@ -383,7 +386,7 @@ jobs:
 
       # Static string — legal. Uses the public @v1 reference after it has moved.
       - name: Run actenon-scan@v1 (public reference)
-        uses: Actenon/actenon-scan@v1
+        uses: Actenon/actenon-scan@a9ac7e784dc645c5d7c904a7f4700a793b1ea897 # v1
         with:
           path: /tmp/fixture-repo
           fail-on: none

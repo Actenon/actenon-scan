@@ -21,6 +21,9 @@ on:
     - cron: "0 6 * * *"
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   test-external-v1:
     name: Test @v1 Action (external consumer path)
@@ -110,7 +113,7 @@ jobs:
           git commit -m "fixture for external v1 test"
 
       - name: Run actenon-scan@v1 on fixture
-        uses: Actenon/actenon-scan@v1
+        uses: Actenon/actenon-scan@a9ac7e784dc645c5d7c904a7f4700a793b1ea897 # v1
         with:
           path: /tmp/fixture-repo
           fail-on: none

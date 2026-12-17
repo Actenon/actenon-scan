@@ -53,6 +53,9 @@ on:
         required: false
         default: ""
 
+permissions:
+  contents: read
+
 jobs:
   resolve-tag:
     name: Resolve tag to test
@@ -179,7 +182,7 @@ jobs:
           git commit -m "fixture for release gate"
 
       - name: Checkout the Action at ${{ needs.resolve-tag.outputs.tag }}
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ needs.resolve-tag.outputs.tag }}
 
