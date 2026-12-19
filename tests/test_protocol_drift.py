@@ -47,7 +47,9 @@ def _load_rules() -> dict:
 # 0. Pinned protocol version (dev-only)
 # ---------------------------------------------------------------------------
 
-EXPECTED_PROTOCOL_VERSION = "1.1.0"
+# Wire version shipped by actenon-protocol 1.6.0 (see its CHANGELOG: drift tests
+# that asserted "1.1.0" update this expectation when they take the newer package).
+EXPECTED_PROTOCOL_VERSION = "1.3.0"
 
 
 def test_protocol_version_is_pinned_in_dev_deps():
