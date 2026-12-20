@@ -1224,14 +1224,22 @@ def _is_sql_execute_call(
         return False
 
     # A local variable whose every assignment in this function is a string
-    # (literal, f-string or concatenation) is read like a literal: reported
-    # when any assignment matches a destructive pattern, not reported when
-    # all of them are read-only. `search_sql = f"SELECT ..."` then
-    # `cursor.execute(search_sql, params)` is a query, not a deletion.
+    # (literal, f-string or concatenation) is read like a literal when none
+    # of its interpolated parts derives from a parameter: reported when any
+    # assignment matches a destructive pattern, not reported when all are
+    # read-only. `schema_query = """SELECT ... WHERE x = %s"""` then
+    # `cursor.execute(schema_query, (a, b))` is a query, not a deletion.
+    # A parameter interpolated into the string keeps it caller-controlled
+    # (`f"SELECT * FROM {table}"`): drivers such as psycopg2 run stacked
+    # statements, so `table` can carry a DROP.
     if isinstance(first_arg, ast.Name) and parent_map is not None:
-        texts = _local_string_assignments(first_arg, node, parent_map)
-        if texts:
-            return any(re.search(p, t, re.IGNORECASE) for t in texts for p in patterns)
+        values = _local_string_assignments(first_arg, node, parent_map)
+        if values:
+            func = _find_enclosing_function_with_parents(node, parent_map)
+            derived = _param_derived_names(func) if func is not None else set()
+            if not any(_derives(v, derived) for v in values):
+                texts = [_extract_string_from_node(v) or "" for v in values]
+                return any(re.search(p, t, re.IGNORECASE) for t in texts for p in patterns)
 
     # Non-literal SQL (a parameter, an attribute, a call result, or a local
     # with a non-string assignment) — this is the CALLER-CONTROLLED case. It
@@ -1242,8 +1250,8 @@ def _is_sql_execute_call(
 
 def _local_string_assignments(
     name: ast.Name, call: ast.Call, parent_map: dict[int, ast.AST]
-) -> list[str] | None:
-    """The string values assigned to ``name`` in the function enclosing ``call``.
+) -> list[ast.expr] | None:
+    """The string expressions assigned to ``name`` in the function enclosing ``call``.
 
     Returns None (unresolved) unless the name is a local of that function and
     every assignment to it is a single-target ``name = <string expression>``.
@@ -1261,16 +1269,15 @@ def _local_string_assignments(
         params.add(a.kwarg.arg)
     if name.id in params:
         return None
-    texts: list[str] = []
+    values: list[ast.expr] = []
     for n in _function_body_nodes(func):
         if isinstance(n, ast.Assign):
             if any(name.id in _target_names(t) for t in n.targets):
                 if len(n.targets) != 1 or not isinstance(n.targets[0], ast.Name):
                     return None
-                text = _extract_string_from_node(n.value)
-                if text is None:
+                if _extract_string_from_node(n.value) is None:
                     return None
-                texts.append(text)
+                values.append(n.value)
         elif isinstance(n, (ast.AnnAssign, ast.AugAssign, ast.NamedExpr)):
             if name.id in _target_names(n.target):
                 return None
@@ -1281,7 +1288,7 @@ def _local_string_assignments(
             for item in n.items:
                 if item.optional_vars is not None and name.id in _target_names(item.optional_vars):
                     return None
-    return texts or None
+    return values or None
 
 
 # Names that indicate a database receiver (heuristic fallback only).

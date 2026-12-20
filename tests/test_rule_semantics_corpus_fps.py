@@ -1,9 +1,10 @@
 """Three rule-semantics false positives from the corpus study (studies/mcp-agent-top100).
 
-1. `search_sql = f"SELECT ..."` then `cursor.execute(search_sql, params)` was
-   DATA-DELETE-SQL: a local variable was always "caller-controlled SQL", even
-   when every assignment to it is a read-only string. Locals whose every
-   assignment is a string are now read like literals.
+1. `schema_query = "SELECT ... WHERE x = %s"` then
+   `cursor.execute(schema_query, params)` was DATA-DELETE-SQL: a local variable
+   was always "caller-controlled SQL", even when every assignment to it is a
+   read-only string. Such a local is now read like a literal, unless a
+   parameter-derived value is interpolated into it (stacked statements).
 2. `requests.post(self.search_url, ...)` escalated NET-EGRESS to HIGH because
    the escalation counted `self` as a parameter, so every `self.<attr>` was
    tainted, against _is_tainted's own contract. `self`/`cls` are excluded.
@@ -38,18 +39,44 @@ def test_select_fstring_in_a_local_is_not_a_deletion(tmp_path):
     from mcp.server.fastmcp import FastMCP
     mcp = FastMCP("x")
 
+    TABLE = "documents"
+
     @mcp.tool()
     def search(table: str, limit: int) -> list:
         conn = sqlite3.connect("db.sqlite")
         cursor = conn.cursor()
+        schema_sql = """
+            SELECT column_name FROM information_schema.columns
+            WHERE table_name = %s
+        """
+        cursor.execute(schema_sql, (table,))
         search_sql = f"""
-            SELECT text, metadata FROM {table}
+            SELECT text, metadata FROM {TABLE}
             ORDER BY distance FETCH FIRST :n ROWS ONLY
         """
         cursor.execute(search_sql, {"n": limit})
         return cursor.fetchall()
     '''
     assert [f for f in _py(tmp_path, src) if f[1].startswith("DATA-DELETE-SQL")] == []
+
+
+def test_select_with_a_parameter_interpolated_stays_caller_controlled(tmp_path):
+    """psycopg2 runs stacked statements: `table` can carry `x; DROP TABLE y`."""
+    src = '''
+    import sqlite3
+    from mcp.server.fastmcp import FastMCP
+    mcp = FastMCP("x")
+
+    @mcp.tool()
+    def export(table: str) -> list:
+        conn = sqlite3.connect("db.sqlite")
+        cursor = conn.cursor()
+        full = f'"public"."{table}"'
+        stmt = f"SELECT * FROM {full};"
+        cursor.execute(stmt)
+        return cursor.fetchall()
+    '''
+    assert (12, "DATA-DELETE-SQL", "high") in _py(tmp_path, src)
 
 
 def test_delete_fstring_in_a_local_is_still_reported(tmp_path):

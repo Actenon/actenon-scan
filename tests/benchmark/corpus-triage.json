@@ -51,6 +51,15 @@
       "description": "Work Order 1.10: the corpus triage gate was fixed to allow recording unfixed false positives (previously the gate forbade any FALSE_POSITIVE entry, which made recording one impossible). With the gate fixed, actions.go:172 (http.Get(logURL) in github-mcp-server) was reclassified from TRUE_POSITIVE back to FALSE_POSITIVE on the merits: the function is not a registered tool handler, and the URL argument is not directly model-controlled (it comes from a prior GitHub API call). The scanner cannot determine either without interprocedural analysis. This is a known, recorded, unfixed false positive (tracking issue #81). server.go:286 was suppressed by a rule fix (log/config file detection) and is not counted. Precision: 21/22 (95.5%). The WO1.9 reclassification to TRUE_POSITIVE was made under gate pressure, not on the merits \u2014 this correction undoes it.",
       "original_count": 22,
       "original_precision": "22/22 (100%)"
+    },
+    {
+      "affected_repos": [
+        "agno-agi/agno"
+      ],
+      "date": "2026-12-20",
+      "original_count": 93,
+      "corrected_count": 91,
+      "description": "2 agno DATA-DELETE-SQL entries (tools/postgres.py:193, tools/redshift.py:276) were triaged as TRUE_POSITIVE with the blanket rationale 'performs file/data deletion or write'. Each executes a fixed, parameterised SELECT held in a local variable; the scanner reported every non-literal SQL argument as destructive. Since fix/scan-precision a local whose every assignment is a string with no parameter-derived interpolation is read like a literal, so these no longer fire. redshift.py:375 (f\"SELECT * FROM {table}\" with a model-chosen table, stacked statements possible on psycopg2) still fires and stays TRUE_POSITIVE. corpus-results.json is the dated measurement at its recorded SHA and is unchanged."
     }
   ],
   "entries": [
@@ -68,11 +77,13 @@
       "confidence": "high",
       "file": "libs/agno/agno/tools/postgres.py",
       "line": 193,
-      "rationale": "Agent tool performs file/data deletion or write \u2014 consequential action reachable from agent boundary",
+      "rationale": "A fixed, parameterised SELECT on information_schema (values passed as bind parameters, nothing interpolated). Not a deletion; the original blanket rationale did not fit.",
       "repo": "agno-agi/agno",
       "rule_id": "DATA-DELETE-SQL",
       "sha": "a4a7e319e9124a00c50f7815e4cea2bb3cae28e5",
-      "verdict": "TRUE_POSITIVE"
+      "verdict": "FALSE_POSITIVE",
+      "status": "fixed",
+      "regression_fixture": "tests/test_rule_semantics_corpus_fps.py::test_select_fstring_in_a_local_is_not_a_deletion"
     },
     {
       "confidence": "high",
@@ -298,11 +309,13 @@
       "confidence": "high",
       "file": "libs/agno/agno/tools/redshift.py",
       "line": 276,
-      "rationale": "Agent tool performs file/data deletion or write \u2014 consequential action reachable from agent boundary",
+      "rationale": "A fixed, parameterised SELECT on information_schema (values passed as bind parameters, nothing interpolated). Not a deletion; the original blanket rationale did not fit.",
       "repo": "agno-agi/agno",
       "rule_id": "DATA-DELETE-SQL",
       "sha": "a4a7e319e9124a00c50f7815e4cea2bb3cae28e5",
-      "verdict": "TRUE_POSITIVE"
+      "verdict": "FALSE_POSITIVE",
+      "status": "fixed",
+      "regression_fixture": "tests/test_rule_semantics_corpus_fps.py::test_select_fstring_in_a_local_is_not_a_deletion"
     },
     {
       "confidence": "high",
