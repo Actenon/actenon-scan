@@ -60,6 +60,18 @@
       "original_count": 93,
       "corrected_count": 91,
       "description": "2 agno DATA-DELETE-SQL entries (tools/postgres.py:193, tools/redshift.py:276) were triaged as TRUE_POSITIVE with the blanket rationale 'performs file/data deletion or write'. Each executes a fixed, parameterised SELECT held in a local variable; the scanner reported every non-literal SQL argument as destructive. Since fix/scan-precision a local whose every assignment is a string with no parameter-derived interpolation is read like a literal, so these no longer fire. redshift.py:375 (f\"SELECT * FROM {table}\" with a model-chosen table, stacked statements possible on psycopg2) still fires and stays TRUE_POSITIVE. corpus-results.json is the dated measurement at its recorded SHA and is unchanged."
+    },
+    {
+      "affected_repos": [
+        "agno-agi/agno",
+        "crewAIInc/crewAI",
+        "modelcontextprotocol/python-sdk",
+        "modelcontextprotocol/servers"
+      ],
+      "date": "2026-12-20",
+      "original_count": 94,
+      "corrected_count": 141,
+      "description": "Re-measuring the pinned corpus with a working gate (repo identity fixed) found 47 findings at main d8963cf that the committed triage did not cover: detector changes since 461eba2 had added them while the version stayed 1.6.0, so CI never re-measured. Triaged by reading each at its pinned SHA, using this file's existing convention (an agent-reachable call of the rule's kind is TRUE_POSITIVE; read-only vendor API calls are counted as egress, as the earlier perplexity/serper/arxiv entries are). 43 TRUE_POSITIVE. 4 FALSE_POSITIVE, each fixed in the scanner: two temp-file cleanups in modelcontextprotocol/servers filesystem/lib.ts and one in agno tools/opencv.py (deleting a temp file the same call created), and a startup-only migration rename in servers memory/index.ts (not tool-reachable; fixed by AST-based TypeScript reachability)."
     }
   ],
   "entries": [
@@ -1009,6 +1021,484 @@
       "status": "recorded",
       "tracking_issue": 81,
       "verdict": "FALSE_POSITIVE"
+    },
+    {
+      "confidence": "high",
+      "file": "src/everything/tools/gzip-file-as-resource.ts",
+      "line": 195,
+      "rationale": "gzip-file-as-resource tool fetches a model-supplied URL (fetchSafely); GZIP_ALLOWED_DOMAINS is empty by default, so any domain is fetched.",
+      "repo": "modelcontextprotocol/servers",
+      "rule_id": "NET-EGRESS",
+      "sha": "d31124c982401739917fd817c2a59db344529c16",
+      "verdict": "TRUE_POSITIVE"
+    },
+    {
+      "confidence": "medium",
+      "file": "src/filesystem/lib.ts",
+      "line": 165,
+      "rationale": "writeFileContent, called by the write_file tool handler with the validated model path: writes model content to that path.",
+      "repo": "modelcontextprotocol/servers",
+      "rule_id": "FILE-WRITE",
+      "sha": "d31124c982401739917fd817c2a59db344529c16",
+      "verdict": "TRUE_POSITIVE"
+    },
+    {
+      "confidence": "medium",
+      "file": "src/filesystem/lib.ts",
+      "line": 173,
+      "rationale": "writeFileContent overwrite path: writes model content to a temp file beside the model-chosen target before the atomic rename.",
+      "repo": "modelcontextprotocol/servers",
+      "rule_id": "FILE-WRITE",
+      "sha": "d31124c982401739917fd817c2a59db344529c16",
+      "verdict": "TRUE_POSITIVE"
+    },
+    {
+      "confidence": "medium",
+      "file": "src/filesystem/lib.ts",
+      "line": 174,
+      "rationale": "writeFileContent overwrite path: renames the temp file over the model-chosen target (the overwrite itself).",
+      "repo": "modelcontextprotocol/servers",
+      "rule_id": "FILE-WRITE",
+      "sha": "d31124c982401739917fd817c2a59db344529c16",
+      "verdict": "TRUE_POSITIVE"
+    },
+    {
+      "confidence": "medium",
+      "file": "src/filesystem/lib.ts",
+      "line": 271,
+      "rationale": "applyFileEdits, called by the edit_file tool handler: writes the edited content to a temp file beside the model-chosen target.",
+      "repo": "modelcontextprotocol/servers",
+      "rule_id": "FILE-WRITE",
+      "sha": "d31124c982401739917fd817c2a59db344529c16",
+      "verdict": "TRUE_POSITIVE"
+    },
+    {
+      "confidence": "medium",
+      "file": "src/filesystem/lib.ts",
+      "line": 272,
+      "rationale": "applyFileEdits: renames the edited temp file over the model-chosen target (the edit itself).",
+      "repo": "modelcontextprotocol/servers",
+      "rule_id": "FILE-WRITE",
+      "sha": "d31124c982401739917fd817c2a59db344529c16",
+      "verdict": "TRUE_POSITIVE"
+    },
+    {
+      "confidence": "medium",
+      "file": "examples/mcpserver/memory.py",
+      "line": 116,
+      "rationale": "remember tool -> add_memory -> merge_with -> MemoryNode.save: UPDATE of an existing memory row driven by the model's input.",
+      "repo": "modelcontextprotocol/python-sdk",
+      "rule_id": "DATABASE-MUTATE",
+      "sha": "629ca297d24b24f8055bf191ea7ff046a5c32100",
+      "verdict": "TRUE_POSITIVE"
+    },
+    {
+      "confidence": "medium",
+      "file": "examples/mcpserver/memory.py",
+      "line": 162,
+      "rationale": "remember tool -> add_memory -> merge_with -> delete_memory: DELETE of the merged memory row driven by the model's input.",
+      "repo": "modelcontextprotocol/python-sdk",
+      "rule_id": "DATA-DELETE-SQL",
+      "sha": "629ca297d24b24f8055bf191ea7ff046a5c32100",
+      "verdict": "TRUE_POSITIVE"
+    },
+    {
+      "confidence": "high",
+      "file": "lib/crewai-tools/src/crewai_tools/adapters/zapier_adapter.py",
+      "line": 45,
+      "rationale": "Zapier action tool: POSTs model-supplied action parameters to execute a Zapier action.",
+      "repo": "crewAIInc/crewAI",
+      "rule_id": "NET-EGRESS",
+      "sha": "b3aaaab023a53a08db4d36c9430b3463f1efcc7d",
+      "verdict": "TRUE_POSITIVE"
+    },
+    {
+      "confidence": "high",
+      "file": "lib/crewai-tools/src/crewai_tools/tools/serply_api_tool/serply_news_search_tool.py",
+      "line": 65,
+      "rationale": "Serply news search tool: sends the model's query to the Serply API (outbound GET; counted like the corpus's other search-API egress entries).",
+      "repo": "crewAIInc/crewAI",
+      "rule_id": "NET-EGRESS",
+      "sha": "b3aaaab023a53a08db4d36c9430b3463f1efcc7d",
+      "verdict": "TRUE_POSITIVE"
+    },
+    {
+      "confidence": "high",
+      "file": "lib/crewai-tools/src/crewai_tools/tools/serply_api_tool/serply_scholar_search_tool.py",
+      "line": 69,
+      "rationale": "Serply scholar search tool: sends the model's query to the Serply API (outbound GET; counted like the corpus's other search-API egress entries).",
+      "repo": "crewAIInc/crewAI",
+      "rule_id": "NET-EGRESS",
+      "sha": "b3aaaab023a53a08db4d36c9430b3463f1efcc7d",
+      "verdict": "TRUE_POSITIVE"
+    },
+    {
+      "confidence": "high",
+      "file": "lib/crewai-tools/src/crewai_tools/tools/serply_api_tool/serply_web_search_tool.py",
+      "line": 84,
+      "rationale": "Serply web search tool: sends the model's query to the Serply API (outbound GET; counted like the corpus's other search-API egress entries).",
+      "repo": "crewAIInc/crewAI",
+      "rule_id": "NET-EGRESS",
+      "sha": "b3aaaab023a53a08db4d36c9430b3463f1efcc7d",
+      "verdict": "TRUE_POSITIVE"
+    },
+    {
+      "confidence": "high",
+      "file": "libs/agno/agno/tools/agentql.py",
+      "line": 62,
+      "rationale": "scrape_website tool navigates a browser to the model-supplied URL.",
+      "repo": "agno-agi/agno",
+      "rule_id": "BROWSER-ACTION",
+      "sha": "a4a7e319e9124a00c50f7815e4cea2bb3cae28e5",
+      "verdict": "TRUE_POSITIVE"
+    },
+    {
+      "confidence": "high",
+      "file": "libs/agno/agno/tools/agentql.py",
+      "line": 101,
+      "rationale": "custom_scrape_website tool navigates a browser to the model-supplied URL.",
+      "repo": "agno-agi/agno",
+      "rule_id": "BROWSER-ACTION",
+      "sha": "a4a7e319e9124a00c50f7815e4cea2bb3cae28e5",
+      "verdict": "TRUE_POSITIVE"
+    },
+    {
+      "confidence": "high",
+      "file": "libs/agno/agno/tools/api.py",
+      "line": 90,
+      "rationale": "make_request tool: generic HTTP request with model-chosen method, endpoint and body.",
+      "repo": "agno-agi/agno",
+      "rule_id": "NET-EGRESS",
+      "sha": "a4a7e319e9124a00c50f7815e4cea2bb3cae28e5",
+      "verdict": "TRUE_POSITIVE"
+    },
+    {
+      "confidence": "high",
+      "file": "libs/agno/agno/tools/aws_ses.py",
+      "line": 45,
+      "rationale": "send_email tool sends model-written email to a model-chosen recipient via AWS SES.",
+      "repo": "agno-agi/agno",
+      "rule_id": "COMMUNICATION-SEND",
+      "sha": "a4a7e319e9124a00c50f7815e4cea2bb3cae28e5",
+      "verdict": "TRUE_POSITIVE"
+    },
+    {
+      "confidence": "medium",
+      "file": "libs/agno/agno/tools/bitbucket.py",
+      "line": 79,
+      "rationale": "_make_request backs the Bitbucket tools, including a POST that creates repositories.",
+      "repo": "agno-agi/agno",
+      "rule_id": "NET-EGRESS",
+      "sha": "a4a7e319e9124a00c50f7815e4cea2bb3cae28e5",
+      "verdict": "TRUE_POSITIVE"
+    },
+    {
+      "confidence": "medium",
+      "file": "libs/agno/agno/tools/brightdata.py",
+      "line": 84,
+      "rationale": "_make_request backs the Bright Data scrape tools: sends a model-chosen URL for the service to fetch.",
+      "repo": "agno-agi/agno",
+      "rule_id": "NET-EGRESS",
+      "sha": "a4a7e319e9124a00c50f7815e4cea2bb3cae28e5",
+      "verdict": "TRUE_POSITIVE"
+    },
+    {
+      "confidence": "high",
+      "file": "libs/agno/agno/tools/brightdata.py",
+      "line": 151,
+      "rationale": "get_screenshot tool: sends a model-chosen URL to Bright Data to screenshot.",
+      "repo": "agno-agi/agno",
+      "rule_id": "NET-EGRESS",
+      "sha": "a4a7e319e9124a00c50f7815e4cea2bb3cae28e5",
+      "verdict": "TRUE_POSITIVE"
+    },
+    {
+      "confidence": "high",
+      "file": "libs/agno/agno/tools/brightdata.py",
+      "line": 328,
+      "rationale": "web_data_feed tool: triggers a Bright Data dataset collection for a model-chosen URL.",
+      "repo": "agno-agi/agno",
+      "rule_id": "NET-EGRESS",
+      "sha": "a4a7e319e9124a00c50f7815e4cea2bb3cae28e5",
+      "verdict": "TRUE_POSITIVE"
+    },
+    {
+      "confidence": "high",
+      "file": "libs/agno/agno/tools/calcom.py",
+      "line": 162,
+      "rationale": "create_booking tool creates a Cal.com booking for a model-supplied attendee and time.",
+      "repo": "agno-agi/agno",
+      "rule_id": "NET-EGRESS",
+      "sha": "a4a7e319e9124a00c50f7815e4cea2bb3cae28e5",
+      "verdict": "TRUE_POSITIVE"
+    },
+    {
+      "confidence": "high",
+      "file": "libs/agno/agno/tools/calcom.py",
+      "line": 227,
+      "rationale": "reschedule_booking tool reschedules a model-chosen Cal.com booking.",
+      "repo": "agno-agi/agno",
+      "rule_id": "NET-EGRESS",
+      "sha": "a4a7e319e9124a00c50f7815e4cea2bb3cae28e5",
+      "verdict": "TRUE_POSITIVE"
+    },
+    {
+      "confidence": "high",
+      "file": "libs/agno/agno/tools/calcom.py",
+      "line": 251,
+      "rationale": "cancel_booking tool cancels a model-chosen Cal.com booking.",
+      "repo": "agno-agi/agno",
+      "rule_id": "NET-EGRESS",
+      "sha": "a4a7e319e9124a00c50f7815e4cea2bb3cae28e5",
+      "verdict": "TRUE_POSITIVE"
+    },
+    {
+      "confidence": "medium",
+      "file": "libs/agno/agno/tools/clickup.py",
+      "line": 51,
+      "rationale": "_make_request backs the ClickUp tools, including POST, PUT and DELETE calls that create, update and delete tasks.",
+      "repo": "agno-agi/agno",
+      "rule_id": "NET-EGRESS",
+      "sha": "a4a7e319e9124a00c50f7815e4cea2bb3cae28e5",
+      "verdict": "TRUE_POSITIVE"
+    },
+    {
+      "confidence": "high",
+      "file": "libs/agno/agno/tools/desi_vocal.py",
+      "line": 94,
+      "rationale": "text_to_speech tool sends the model's prompt to the Desi Vocal API (outbound egress of model text).",
+      "repo": "agno-agi/agno",
+      "rule_id": "NET-EGRESS",
+      "sha": "a4a7e319e9124a00c50f7815e4cea2bb3cae28e5",
+      "verdict": "TRUE_POSITIVE"
+    },
+    {
+      "confidence": "medium",
+      "file": "libs/agno/agno/tools/discord.py",
+      "line": 53,
+      "rationale": "_make_request backs the Discord tools, including send_message and delete_message.",
+      "repo": "agno-agi/agno",
+      "rule_id": "NET-EGRESS",
+      "sha": "a4a7e319e9124a00c50f7815e4cea2bb3cae28e5",
+      "verdict": "TRUE_POSITIVE"
+    },
+    {
+      "confidence": "medium",
+      "file": "libs/agno/agno/tools/eleven_labs.py",
+      "line": 123,
+      "rationale": "Text-to-speech tools write the generated audio to a file in the configured target directory (uuid name); a tool-driven file write, like the corpus's other output-file entries.",
+      "repo": "agno-agi/agno",
+      "rule_id": "FILE-OPEN-WRITE",
+      "sha": "a4a7e319e9124a00c50f7815e4cea2bb3cae28e5",
+      "verdict": "TRUE_POSITIVE"
+    },
+    {
+      "confidence": "high",
+      "file": "libs/agno/agno/tools/email.py",
+      "line": 63,
+      "rationale": "email_user tool sends a model-written email (recipient from configuration).",
+      "repo": "agno-agi/agno",
+      "rule_id": "COMMUNICATION-SEND",
+      "sha": "a4a7e319e9124a00c50f7815e4cea2bb3cae28e5",
+      "verdict": "TRUE_POSITIVE"
+    },
+    {
+      "confidence": "high",
+      "file": "libs/agno/agno/tools/jina.py",
+      "line": 74,
+      "rationale": "search_query tool sends the model's query to the Jina search API.",
+      "repo": "agno-agi/agno",
+      "rule_id": "NET-EGRESS",
+      "sha": "a4a7e319e9124a00c50f7815e4cea2bb3cae28e5",
+      "verdict": "TRUE_POSITIVE"
+    },
+    {
+      "confidence": "medium",
+      "file": "libs/agno/agno/tools/models_labs.py",
+      "line": 147,
+      "rationale": "_wait_for_media, reached from generate_media: polls the Models Lab API for the generated media.",
+      "repo": "agno-agi/agno",
+      "rule_id": "NET-EGRESS",
+      "sha": "a4a7e319e9124a00c50f7815e4cea2bb3cae28e5",
+      "verdict": "TRUE_POSITIVE"
+    },
+    {
+      "confidence": "high",
+      "file": "libs/agno/agno/tools/models_labs.py",
+      "line": 174,
+      "rationale": "generate_media tool sends the model's prompt to the Models Lab generation API.",
+      "repo": "agno-agi/agno",
+      "rule_id": "NET-EGRESS",
+      "sha": "a4a7e319e9124a00c50f7815e4cea2bb3cae28e5",
+      "verdict": "TRUE_POSITIVE"
+    },
+    {
+      "confidence": "high",
+      "file": "libs/agno/agno/tools/moviepy_video.py",
+      "line": 275,
+      "rationale": "create_srt tool writes the transcription to a temp file beside the model-supplied output_path.",
+      "repo": "agno-agi/agno",
+      "rule_id": "FILE-OPEN-WRITE",
+      "sha": "a4a7e319e9124a00c50f7815e4cea2bb3cae28e5",
+      "verdict": "TRUE_POSITIVE"
+    },
+    {
+      "confidence": "high",
+      "file": "libs/agno/agno/tools/moviepy_video.py",
+      "line": 277,
+      "rationale": "create_srt tool replaces the model-supplied output_path with the written SRT file.",
+      "repo": "agno-agi/agno",
+      "rule_id": "FILE-WRITE",
+      "sha": "a4a7e319e9124a00c50f7815e4cea2bb3cae28e5",
+      "verdict": "TRUE_POSITIVE"
+    },
+    {
+      "confidence": "high",
+      "file": "libs/agno/agno/tools/moviepy_video.py",
+      "line": 365,
+      "rationale": "embed_captions tool replaces the model-supplied output_path with the captioned video.",
+      "repo": "agno-agi/agno",
+      "rule_id": "FILE-WRITE",
+      "sha": "a4a7e319e9124a00c50f7815e4cea2bb3cae28e5",
+      "verdict": "TRUE_POSITIVE"
+    },
+    {
+      "confidence": "high",
+      "file": "libs/agno/agno/tools/notion.py",
+      "line": 153,
+      "rationale": "search_pages tool queries the Notion API with a model-supplied tag.",
+      "repo": "agno-agi/agno",
+      "rule_id": "NET-EGRESS",
+      "sha": "a4a7e319e9124a00c50f7815e4cea2bb3cae28e5",
+      "verdict": "TRUE_POSITIVE"
+    },
+    {
+      "confidence": "high",
+      "file": "libs/agno/agno/tools/resend.py",
+      "line": 58,
+      "rationale": "send_email tool sends model-written email to a model-chosen recipient via Resend.",
+      "repo": "agno-agi/agno",
+      "rule_id": "COMMUNICATION-SEND",
+      "sha": "a4a7e319e9124a00c50f7815e4cea2bb3cae28e5",
+      "verdict": "TRUE_POSITIVE"
+    },
+    {
+      "confidence": "medium",
+      "file": "libs/agno/agno/tools/serper.py",
+      "line": 93,
+      "rationale": "_make_request backs the Serper search tools: sends model queries to the Serper API.",
+      "repo": "agno-agi/agno",
+      "rule_id": "NET-EGRESS",
+      "sha": "a4a7e319e9124a00c50f7815e4cea2bb3cae28e5",
+      "verdict": "TRUE_POSITIVE"
+    },
+    {
+      "confidence": "high",
+      "file": "libs/agno/agno/tools/shell.py",
+      "line": 55,
+      "rationale": "run_shell_command tool runs a model-supplied argv with subprocess.run.",
+      "repo": "agno-agi/agno",
+      "rule_id": "EXEC-SHELL",
+      "sha": "a4a7e319e9124a00c50f7815e4cea2bb3cae28e5",
+      "verdict": "TRUE_POSITIVE"
+    },
+    {
+      "confidence": "high",
+      "file": "libs/agno/agno/tools/slack.py",
+      "line": 534,
+      "rationale": "send_message tool posts model text to a model-chosen Slack channel.",
+      "repo": "agno-agi/agno",
+      "rule_id": "COMMUNICATION-SEND",
+      "sha": "a4a7e319e9124a00c50f7815e4cea2bb3cae28e5",
+      "verdict": "TRUE_POSITIVE"
+    },
+    {
+      "confidence": "high",
+      "file": "libs/agno/agno/tools/slack.py",
+      "line": 552,
+      "rationale": "send_message_thread tool posts model text as a reply in a model-chosen Slack thread.",
+      "repo": "agno-agi/agno",
+      "rule_id": "COMMUNICATION-SEND",
+      "sha": "a4a7e319e9124a00c50f7815e4cea2bb3cae28e5",
+      "verdict": "TRUE_POSITIVE"
+    },
+    {
+      "confidence": "medium",
+      "file": "libs/agno/agno/tools/sofya.py",
+      "line": 85,
+      "rationale": "_post backs the Sofya tools: sends model-supplied payloads to the Sofya API.",
+      "repo": "agno-agi/agno",
+      "rule_id": "NET-EGRESS",
+      "sha": "a4a7e319e9124a00c50f7815e4cea2bb3cae28e5",
+      "verdict": "TRUE_POSITIVE"
+    },
+    {
+      "confidence": "high",
+      "file": "libs/agno/agno/tools/telegram.py",
+      "line": 129,
+      "rationale": "send_message tool sends model text to the configured Telegram chat.",
+      "repo": "agno-agi/agno",
+      "rule_id": "COMMUNICATION-SEND",
+      "sha": "a4a7e319e9124a00c50f7815e4cea2bb3cae28e5",
+      "verdict": "TRUE_POSITIVE"
+    },
+    {
+      "confidence": "medium",
+      "file": "libs/agno/agno/tools/whatsapp.py",
+      "line": 105,
+      "rationale": "_send_message backs the WhatsApp tools: sends model-written messages to a recipient.",
+      "repo": "agno-agi/agno",
+      "rule_id": "NET-EGRESS",
+      "sha": "a4a7e319e9124a00c50f7815e4cea2bb3cae28e5",
+      "verdict": "TRUE_POSITIVE"
+    },
+    {
+      "confidence": "medium",
+      "file": "src/filesystem/lib.ts",
+      "line": 177,
+      "rationale": "Removes only the temp file the same writeFileContent call created, after a failed rename; no net change to the filesystem. Not a consequential deletion.",
+      "repo": "modelcontextprotocol/servers",
+      "rule_id": "DATA-DELETE-FILE",
+      "sha": "d31124c982401739917fd817c2a59db344529c16",
+      "verdict": "FALSE_POSITIVE",
+      "status": "fixed",
+      "regression_fixture": "tests/test_own_temp_file_cleanup.py::test_ts_own_temp_cleanup_is_not_reported_but_a_real_delete_is"
+    },
+    {
+      "confidence": "medium",
+      "file": "src/filesystem/lib.ts",
+      "line": 275,
+      "rationale": "Removes only the temp file the same applyFileEdits call created, after a failed rename; no net change to the filesystem. Not a consequential deletion.",
+      "repo": "modelcontextprotocol/servers",
+      "rule_id": "DATA-DELETE-FILE",
+      "sha": "d31124c982401739917fd817c2a59db344529c16",
+      "verdict": "FALSE_POSITIVE",
+      "status": "fixed",
+      "regression_fixture": "tests/test_own_temp_file_cleanup.py::test_ts_own_temp_cleanup_is_not_reported_but_a_real_delete_is"
+    },
+    {
+      "confidence": "high",
+      "file": "src/memory/index.ts",
+      "line": 37,
+      "rationale": "ensureMemoryFilePath runs once from main() at startup to migrate memory.json to memory.jsonl; not reachable from a tool call.",
+      "repo": "modelcontextprotocol/servers",
+      "rule_id": "FILE-WRITE",
+      "sha": "d31124c982401739917fd817c2a59db344529c16",
+      "verdict": "FALSE_POSITIVE",
+      "status": "fixed",
+      "regression_fixture": "tests/test_ts_reachability_ast.py::test_helper_in_a_tool_server_is_not_a_handler_by_name_alone"
+    },
+    {
+      "confidence": "high",
+      "file": "libs/agno/agno/tools/opencv.py",
+      "line": 290,
+      "rationale": "capture_video removes the temporary video file it recorded in the same call after reading it; no net change. Not a consequential deletion.",
+      "repo": "agno-agi/agno",
+      "rule_id": "DATA-DELETE-OS",
+      "sha": "a4a7e319e9124a00c50f7815e4cea2bb3cae28e5",
+      "verdict": "FALSE_POSITIVE",
+      "status": "fixed",
+      "regression_fixture": "tests/test_own_temp_file_cleanup.py::test_python_own_temp_file_is_not_reported"
     }
   ],
   "false_positives_found_and_fixed_this_run": [
@@ -1043,12 +1533,12 @@
       ]
     }
   ],
-  "measurement_date": "2026-09-21",
-  "measurement_note": "Re-measured at commit 461eba229701. Control repos: 0 findings. 93 TP + 1 FP. scanner_version_measured_with is 1.6.0 so the claims staleness check matches the unreleased package. Hand-triaged entries and totals are unchanged from that measurement.",
+  "measurement_date": "2026-12-20",
+  "measurement_note": "Re-measured 2026-12-20 on the stacked fix/scan-precision + gate-identity branch (scanner 1.6.0). The committed measurement (461eba229701, 2026-09-21) had gone stale: main d8963cf reported 47 findings it did not cover. All 47 were hand-triaged here (43 TRUE_POSITIVE, 4 FALSE_POSITIVE fixed in the scanner with regression fixtures). Control repos: 0 findings.",
   "scanner_version_measured_with": "1.6.0",
   "totals": {
-    "false_positives": 3,
-    "findings": 94,
-    "true_positives": 91
+    "false_positives": 7,
+    "findings": 141,
+    "true_positives": 134
   }
 }

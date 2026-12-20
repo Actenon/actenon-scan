@@ -185,3 +185,76 @@ def test_gate_fails_with_fixed_fp_missing_fixture(tmp_path: Path):
     code, stdout, stderr = _run_gate(triage, results, pinned, tmp_path)
     assert code == 1, f"Expected exit 1, got {code}.\nstdout: {stdout}"
     assert "missing regression_fixture" in stderr
+
+
+# ---------------------------------------------------------------------------
+# Repository identity and recall (2026-12-20)
+#
+# Re-measured findings were tagged with the short pinned name ("repo") while
+# triage entries and committed corpus-results.json use the full owner/name
+# ("test/repo"), so every re-measured finding was reported UNTRIAGED and the
+# gate failed on main. The control-repo check had the opposite mismatch and
+# could never fire on committed results. And nothing checked that triaged
+# true positives are still reported.
+# ---------------------------------------------------------------------------
+
+def test_short_pinned_name_in_findings_matches_full_name_triage(tmp_path: Path):
+    """Findings tagged with the short pinned name match triage keyed by owner/name."""
+    results = _make_base_results()
+    results["findings"][0]["repo"] = "repo"  # the short name from pinned_repos.json
+    code, stdout, stderr = _run_gate(_make_base_triage(), results, _make_base_pinned(), tmp_path)
+    assert code == 0, f"Expected exit 0, got {code}.\nstderr: {stderr}"
+    assert "UNTRIAGED" not in stderr
+
+
+def test_untriaged_finding_fails(tmp_path: Path):
+    results = _make_base_results()
+    results["findings"].append({"repo": "test/repo", "file": "new.py", "line": 7, "rule_id": "TEST-RULE"})
+    code, _, stderr = _run_gate(_make_base_triage(), results, _make_base_pinned(), tmp_path)
+    assert code == 1
+    assert "UNTRIAGED finding: test/repo new.py:7 (TEST-RULE)" in stderr
+
+
+def test_missing_true_positive_fails(tmp_path: Path):
+    """A triaged TRUE_POSITIVE the scanner no longer reports is a recall regression."""
+    results = _make_base_results()
+    results["findings"] = []
+    code, _, stderr = _run_gate(_make_base_triage(), results, _make_base_pinned(), tmp_path)
+    assert code == 1
+    assert "MISSING TRUE POSITIVE: test/repo test.py:1 (TEST-RULE)" in stderr
+
+
+def test_fixed_false_positive_need_not_be_reported(tmp_path: Path):
+    """Only TRUE_POSITIVE entries must be present; a fixed FP is expected to be gone."""
+    triage = _add_fp_entry(_make_base_triage(), "fixed", regression_fixture="tests/x.py")
+    code, _, stderr = _run_gate(triage, _make_base_results(), _make_base_pinned(), tmp_path)
+    assert code == 0, stderr
+    assert "MISSING TRUE POSITIVE" not in stderr
+
+
+@pytest.mark.parametrize("key", ["org/ctrl", "ctrl"])
+def test_control_repo_finding_fails_under_either_name(tmp_path: Path, key: str):
+    """Committed results key repos by owner/name; re-measured ones used the short name."""
+    pinned = _make_base_pinned()
+    pinned["repos"].append({"repo": "org/ctrl", "name": "ctrl", "category": "control", "sha": "def456"})
+    results = _make_base_results()
+    results["repos"] = {key: {"findings": 2, "category": "control"}}
+    code, _, stderr = _run_gate(_make_base_triage(), results, pinned, tmp_path)
+    assert code == 1
+    assert "CONTROL REPO FINDING" in stderr
+
+
+def test_remeasure_keys_results_by_full_name(tmp_path: Path, monkeypatch):
+    """remeasure_corpus tags findings and repos with owner/name, as corpus-results.json does."""
+    sys.path.insert(0, str(REPO_ROOT))
+    import scripts.check_corpus_triage as gate
+
+    monkeypatch.setattr(gate, "_clone_repo", lambda full_name, sha, dest: dest.mkdir(parents=True) or True)
+    monkeypatch.setattr(
+        gate, "_scan_repo",
+        lambda path: [{"file": "test.py", "line": 1, "rule_id": "TEST-RULE", "severity": "high"}],
+    )
+    results = gate.remeasure_corpus(_make_base_pinned(), tmp_path / "work")
+    assert list(results["repos"]) == ["test/repo"]
+    assert [f["repo"] for f in results["findings"]] == ["test/repo"]
+    assert gate.check_triage(_make_base_triage(), results, _make_base_pinned()) == []
