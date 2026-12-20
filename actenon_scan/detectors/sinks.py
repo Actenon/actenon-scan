@@ -107,6 +107,7 @@ def detect_sinks(
                 if mt in ("sql_execute_pattern", "sql_fstring_pattern"):
                     if _is_sql_execute_call(
                         node, rule,
+                        parent_map=parent_map,
                         var_types=var_types,
                         self_attr_origins=self_attr_origins,
                         import_aliases=import_aliases,
@@ -243,6 +244,10 @@ def _check_escalate(
             param_names.add(enclosing_func.args.vararg.arg)
         if enclosing_func.args.kwarg:
             param_names.add(enclosing_func.args.kwarg.arg)
+        # The method receiver is not caller input. Counting it made every
+        # `self.<attr>` argument tainted (`requests.post(self.search_url, ...)`
+        # escalated to HIGH), which _is_tainted's contract says it is not.
+        param_names -= {"self", "cls"}
 
         # Check positional args
         for pos in arg_positions:
@@ -1150,6 +1155,7 @@ def _is_sql_execute_call(
     self_attr_origins: dict[str, str] | None = None,
     import_aliases: dict[str, str] | None = None,
     origin_cache: dict[int, ReceiverOrigin | None] | None = None,
+    parent_map: dict[int, ast.AST] | None = None,
 ) -> bool:
     """Check if this is a cursor.execute() or cursor.executemany() call.
 
@@ -1217,10 +1223,65 @@ def _is_sql_execute_call(
         # Literal SELECT-only — not reported
         return False
 
-    # Non-literal SQL (variable, f-string, concatenation) — this is the
-    # CALLER-CONTROLLED case. It is strictly more dangerous than a literal
-    # because the agent controls the SQL. Always report.
+    # A local variable whose every assignment in this function is a string
+    # (literal, f-string or concatenation) is read like a literal: reported
+    # when any assignment matches a destructive pattern, not reported when
+    # all of them are read-only. `search_sql = f"SELECT ..."` then
+    # `cursor.execute(search_sql, params)` is a query, not a deletion.
+    if isinstance(first_arg, ast.Name) and parent_map is not None:
+        texts = _local_string_assignments(first_arg, node, parent_map)
+        if texts:
+            return any(re.search(p, t, re.IGNORECASE) for t in texts for p in patterns)
+
+    # Non-literal SQL (a parameter, an attribute, a call result, or a local
+    # with a non-string assignment) — this is the CALLER-CONTROLLED case. It
+    # is strictly more dangerous than a literal because the agent controls
+    # the SQL. Always report.
     return True
+
+
+def _local_string_assignments(
+    name: ast.Name, call: ast.Call, parent_map: dict[int, ast.AST]
+) -> list[str] | None:
+    """The string values assigned to ``name`` in the function enclosing ``call``.
+
+    Returns None (unresolved) unless the name is a local of that function and
+    every assignment to it is a single-target ``name = <string expression>``.
+    Any other binding (a parameter, augmented assignment, tuple unpacking,
+    loop target, ``with ... as``, walrus) leaves it unresolved.
+    """
+    func = _find_enclosing_function_with_parents(call, parent_map)
+    if func is None:
+        return None
+    a = func.args
+    params = {x.arg for x in (*a.posonlyargs, *a.args, *a.kwonlyargs)}
+    if a.vararg:
+        params.add(a.vararg.arg)
+    if a.kwarg:
+        params.add(a.kwarg.arg)
+    if name.id in params:
+        return None
+    texts: list[str] = []
+    for n in _function_body_nodes(func):
+        if isinstance(n, ast.Assign):
+            if any(name.id in _target_names(t) for t in n.targets):
+                if len(n.targets) != 1 or not isinstance(n.targets[0], ast.Name):
+                    return None
+                text = _extract_string_from_node(n.value)
+                if text is None:
+                    return None
+                texts.append(text)
+        elif isinstance(n, (ast.AnnAssign, ast.AugAssign, ast.NamedExpr)):
+            if name.id in _target_names(n.target):
+                return None
+        elif isinstance(n, (ast.For, ast.AsyncFor)):
+            if name.id in _target_names(n.target):
+                return None
+        elif isinstance(n, (ast.With, ast.AsyncWith)):
+            for item in n.items:
+                if item.optional_vars is not None and name.id in _target_names(item.optional_vars):
+                    return None
+    return texts or None
 
 
 # Names that indicate a database receiver (heuristic fallback only).

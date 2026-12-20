@@ -612,6 +612,18 @@ def analyze_typescript_file(
                         )
                         guard_status = gs
                         guard_message = gm
+                # eval() of a string first reduced to digits and arithmetic
+                # operators (`x.replace(/[^0-9+\-*/().\s]/g, "")`) cannot name
+                # an identifier, so it cannot run code: recorded as a guarded
+                # capability, not a finding.
+                if rule["id"] == "EXEC-CODE" and not guard_status:
+                    eval_call = _find_call_at_line(tree, line, source_bytes, call_name)
+                    scope = enclosing_func if enclosing_func is not None else tree.root_node
+                    if eval_call is not None and _ts_eval_input_is_arithmetic_only(
+                        eval_call, scope, source_bytes
+                    ):
+                        guard_status = "guarded"
+                        guard_message = "argument is filtered to digits and arithmetic operators before eval"
                 # Work Order 2.1: do NOT suppress guarded findings here.
                 # Return them with guard_status="guarded" so the engine can
                 # record them as GUARD_FOUND capabilities. The engine decides
@@ -964,6 +976,87 @@ def _ts_module_sink_reachable(root, sink_line: int, source_bytes: bytes) -> bool
                 _ts_callee_last_segment(node, source_bytes) in _TS_MODULE_REGISTRATION_CALLEES:
             return True
     return False
+
+
+# Characters an arithmetic-only allowlist may keep: none of them can start an
+# identifier, a string, a template, a property access by name, or a block.
+_TS_ARITHMETIC_CHARS = frozenset("0123456789+-*/%().,^&|~<>! \t\n\r")
+_TS_ARITHMETIC_ESCAPES = frozenset("sd+-*/.()^%|&~<>!")
+
+
+def _ts_charclass_is_arithmetic(pattern: str) -> bool:
+    """True for a regex that is exactly one negated class of arithmetic characters."""
+    if not (pattern.startswith("[^") and pattern.endswith("]")) or len(pattern) < 4:
+        return False
+    body = pattern[2:-1]
+    i = 0
+    while i < len(body):
+        c = body[i]
+        if c == "\\":
+            if i + 1 >= len(body) or body[i + 1] not in _TS_ARITHMETIC_ESCAPES:
+                return False
+            i += 2
+            continue
+        if c == "]" or c == "[":
+            return False
+        if i + 2 < len(body) and body[i + 1] == "-" and body[i + 2] != "\\":
+            lo, hi = c, body[i + 2]
+            if not (lo.isdigit() and hi.isdigit()):
+                return False
+            i += 3
+            continue
+        if c not in _TS_ARITHMETIC_CHARS:
+            return False
+        i += 1
+    return True
+
+
+def _ts_is_arithmetic_filter_call(node, source_bytes: bytes) -> bool:
+    """`expr.replace(/[^<arithmetic>]/g, "")` (or replaceAll)."""
+    if node is None or node.type != "call_expression":
+        return False
+    fn = node.child_by_field_name("function")
+    if fn is None or fn.type != "member_expression":
+        return False
+    prop = fn.child_by_field_name("property")
+    if prop is None or _ts_node_text(prop, source_bytes) not in ("replace", "replaceAll"):
+        return False
+    args = node.child_by_field_name("arguments")
+    named = [c for c in args.named_children if c.type != "comment"] if args is not None else []
+    if len(named) != 2 or named[0].type != "regex":
+        return False
+    pat = named[0].child_by_field_name("pattern")
+    flags = named[0].child_by_field_name("flags")
+    if pat is None or flags is None or "g" not in _ts_node_text(flags, source_bytes):
+        return False
+    if named[1].type not in ("string", "template_string") or named[1].named_children:
+        return False
+    return _ts_charclass_is_arithmetic(_ts_node_text(pat, source_bytes))
+
+
+def _ts_eval_input_is_arithmetic_only(eval_call, scope, source_bytes: bytes) -> bool:
+    """Whether eval's argument is (bound once to) an arithmetic-only filter call."""
+    args = eval_call.child_by_field_name("arguments")
+    named = [c for c in args.named_children if c.type != "comment"] if args is not None else []
+    if not named:
+        return False
+    arg = named[0]
+    if _ts_is_arithmetic_filter_call(arg, source_bytes):
+        return True
+    if arg.type != "identifier":
+        return False
+    name = _ts_node_text(arg, source_bytes)
+    values = []
+    for n in _ts_walk(scope):
+        if n.type == "variable_declarator":
+            nm = n.child_by_field_name("name")
+            if nm is not None and _ts_node_text(nm, source_bytes) == name:
+                values.append(n.child_by_field_name("value"))
+        elif n.type in ("assignment_expression", "augmented_assignment_expression"):
+            left = n.child_by_field_name("left")
+            if left is not None and _ts_node_text(left, source_bytes) == name:
+                return False
+    return len(values) == 1 and _ts_is_arithmetic_filter_call(values[0], source_bytes)
 
 
 def _is_inline_handler(node, source_lines: list[str]) -> bool:
