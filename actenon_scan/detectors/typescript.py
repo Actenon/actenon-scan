@@ -487,6 +487,11 @@ def analyze_typescript_file(
     # Tool names declared in schema literals, for raw tool-schema dispatch.
     declared_tool_names = _ts_declared_tool_names(tree.root_node)
 
+    # Registration facts read from the syntax tree once per file, so the
+    # reachability checks below never treat a comment, a type annotation or a
+    # function's own declaration as a tool registration.
+    registration_ctx = _ts_registration_context(tree.root_node, source_bytes)
+
     # Work Order 1.8: also build a map from call line/col to the actual
     # call_expression node, so we can inspect whether the function is a
     # bare identifier or a member_expression. _extract_calls flattens
@@ -586,7 +591,9 @@ def analyze_typescript_file(
                     continue  # no match — try next pattern
                 # Match found — proceed to reachability + guard check
                 # PER-FUNCTION reachability check
-                if not _is_call_reachable(tree, lang, source, line, col, declared_tool_names):
+                if not _is_call_reachable(
+                    tree, lang, source, line, col, declared_tool_names, registration_ctx
+                ):
                     break  # not reachable — exit for-pattern loop
                 # Work Order 1.5: soundness guard check (ported from go.py).
                 # Replaces the lexical _is_guarded heuristic.
@@ -647,6 +654,7 @@ def _is_call_reachable(
     sink_line: int,
     sink_col: int | None = None,
     declared_tool_names: set[str] | None = None,
+    registration_ctx: dict | None = None,
 ) -> bool:
     """Check if a specific call at sink_line is inside an agent-reachable function.
 
@@ -674,6 +682,9 @@ def _is_call_reachable(
     are NOT tool handlers.
     """
     source_lines = source.split("\n")
+    source_bytes = source.encode("utf-8")
+    if registration_ctx is None:
+        registration_ctx = _ts_registration_context(tree.root_node, source_bytes)
 
     # Strategy: walk the AST to find the enclosing function/method of
     # the sink line. Then check if that function is a tool handler.
@@ -689,23 +700,31 @@ def _is_call_reachable(
         # sink in the script body (e.g., fs.writeFile to save a PNG)
         # is NOT agent-reachable — the sink runs at script load time,
         # not when an agent calls a tool.
-        return _check_file_level_reachability_strict(source)
+        #
+        # Only the block the sink sits in counts: a fixture whose `serve`
+        # branch registers a handler does not make the sink in its `init`
+        # branch reachable, and a registration word in a comment counts for
+        # nothing (the check reads call expressions, not text).
+        return _ts_module_sink_reachable(tree.root_node, sink_line, source_bytes)
     else:
         # Sink is inside a function. Check if THAT function is a tool handler.
-        func_text = _node_text(enclosing_func, source_lines)
-        if _is_tool_handler(func_text, source):
+        # Read its code with comments and type annotations blanked: a comment
+        # naming the MCP SDK, or a parameter typed `execute: (x: T) => U`, is
+        # not a registration.
+        func_text = _ts_code_text(enclosing_func, source_bytes)
+        if _is_tool_handler(func_text, registration_ctx["code_source"]):
             return True
 
-        # Check if this is a NAMED function whose name appears in a
-        # tool registration elsewhere in the file.
+        # Check if this is a NAMED function whose name is passed (or called)
+        # inside the arguments of a tool registration in this file.
         func_name = _get_function_name(enclosing_func, source_lines)
-        if func_name and _is_name_in_tool_registration(func_name, source):
+        if func_name and _is_name_in_tool_registration(func_name, registration_ctx):
             return True
 
         # Check if the enclosing function is an arrow function or
         # anonymous function that is directly passed as an argument
         # to a tool registration call.
-        if _is_inline_handler(enclosing_func, source_lines):
+        if _is_inline_handler(enclosing_func, registration_ctx["code_source"].split("\n")):
             return True
 
         # Class method reachability: if the sink is in a method of a class
@@ -715,7 +734,9 @@ def _is_call_reachable(
         #   class MemoryStore { saveGraph() { fs.writeFile(...) } }
         #   const store = new MemoryStore();
         #   server.registerTool("name", ..., () => store.createEntities(...))
-        if _is_method_of_tool_class(enclosing_func, tree, source_lines, source):
+        if _is_method_of_tool_class(
+            enclosing_func, tree, source_lines, registration_ctx["code_source"]
+        ):
             return True
 
         # Raw tool-schema dispatch (r07): the sink is in the branch that a
@@ -828,39 +849,120 @@ def _get_function_name(node, source_lines: list[str]) -> str | None:
     return None
 
 
-def _is_name_in_tool_registration(func_name: str, source: str) -> bool:
-    """Check if a function name appears as an argument to a tool registration.
+def _is_name_in_tool_registration(func_name: str, registration_ctx: dict) -> bool:
+    """Check if a function name is used inside a tool registration call.
 
     This catches patterns like:
       tool("name", myHandler)
       server.tool("name", myHandler)
+      server.registerTool("name", schema, (args) => myHandler(args))
       setRequestHandler(Schema, myHandler)
-      DynamicStructuredTool({ func: myHandler })
+      new DynamicStructuredTool({ func: myHandler })
+
+    The names come from the syntax tree (see _ts_registration_context): only
+    identifiers inside a registration call's arguments count. Before, a name
+    counted if it appeared anywhere in a file that contained the word
+    `registerTool`, so every function in a tool server, including its own
+    lock and cleanup helpers, read as a tool handler. Helpers reached only
+    through further calls are left to the repository-level transitive pass,
+    which reports the call path it proved.
     """
-    for signal in TS_REACHABILITY_SIGNALS:
-        if signal == "tool(":
-            # Check if func_name appears in a line containing tool(
-            for line in source.split("\n"):
-                stripped = line.strip()
-                if stripped.startswith("import ") or stripped.startswith("from "):
-                    continue
-                if stripped.startswith("//"):
-                    continue
-                if "tool(" in stripped and func_name in stripped:
-                    return True
-        elif signal == "setRequestHandler":
-            if "setRequestHandler" in source and func_name in source:
-                # Check they appear on the same or adjacent lines
-                lines = source.split("\n")
-                for i, line in enumerate(lines):
-                    if "setRequestHandler" in line:
-                        # Check this line and next 2 lines for func_name
-                        for j in range(i, min(i + 3, len(lines))):
-                            if func_name in lines[j]:
-                                return True
-        elif signal in ("DynamicStructuredTool", "StructuredTool", "createTool", "addTool", "registerTool"):
-            if signal in source and func_name in source:
-                return True
+    return func_name in registration_ctx["registered_names"]
+
+
+# Callees that register a tool handler (last segment of the callee). `tool`
+# covers the bare LangChain/Vercel factory and `server.tool(...)`.
+_TS_REGISTRATION_CALLEES = frozenset({
+    "registerTool", "tool", "addTool", "createTool", "setRequestHandler",
+    "DynamicStructuredTool", "StructuredTool",
+})
+# Registrations that make module-level code part of a tool server.
+_TS_MODULE_REGISTRATION_CALLEES = frozenset({"setRequestHandler", "registerTool", "addTool"})
+# Nodes that are not executable code; blanked before any text-signal match.
+_TS_NON_CODE_NODES = frozenset({
+    "comment", "type_annotation", "type_alias_declaration", "interface_declaration",
+})
+
+
+def _ts_callee_last_segment(node, source_bytes: bytes) -> str:
+    """Last name segment of a call's callee: `server.registerTool(...)` -> `registerTool`."""
+    if node.type == "call_expression":
+        fn = node.child_by_field_name("function")
+    elif node.type == "new_expression":
+        fn = node.child_by_field_name("constructor")
+    else:
+        return ""
+    if fn is None:
+        return ""
+    if fn.type == "member_expression":
+        prop = fn.child_by_field_name("property")
+        return _ts_node_text(prop, source_bytes) if prop is not None else ""
+    if fn.type == "identifier":
+        return _ts_node_text(fn, source_bytes)
+    return ""
+
+
+def _ts_code_text(node, source_bytes: bytes) -> str:
+    """The node's source with comments and type-level syntax replaced by spaces.
+
+    Line breaks are kept, so line-anchored signals still line up.
+    """
+    base = node.start_byte
+    buf = bytearray(source_bytes[base:node.end_byte])
+    for n in _ts_walk(node):
+        if n is not node and n.type in _TS_NON_CODE_NODES:
+            for i in range(n.start_byte - base, n.end_byte - base):
+                if buf[i] not in (10, 13):
+                    buf[i] = 32
+    return buf.decode("utf-8", errors="replace")
+
+
+def _ts_registration_context(root, source_bytes: bytes) -> dict:
+    """Registration facts for one file, read from the syntax tree.
+
+    registered_names: identifiers (and member properties) that occur inside
+        the arguments of a tool-registration call, i.e. handlers passed by
+        name and functions an inline handler calls directly.
+    code_source: the whole file with comments and type annotations blanked,
+        for the remaining text-signal checks.
+    """
+    names: set[str] = set()
+    for node in _ts_walk(root):
+        if node.type not in ("call_expression", "new_expression"):
+            continue
+        if _ts_callee_last_segment(node, source_bytes) not in _TS_REGISTRATION_CALLEES:
+            continue
+        args = node.child_by_field_name("arguments")
+        if args is None:
+            continue
+        for n in _ts_walk(args):
+            if n.type in ("identifier", "shorthand_property_identifier"):
+                names.add(_ts_node_text(n, source_bytes))
+            elif n.type == "property_identifier" and n.parent is not None \
+                    and n.parent.type == "member_expression":
+                names.add(_ts_node_text(n, source_bytes))
+    return {"registered_names": names, "code_source": _ts_code_text(root, source_bytes)}
+
+
+def _ts_module_sink_reachable(root, sink_line: int, source_bytes: bytes) -> bool:
+    """Whether a module-level sink shares its block with a tool registration.
+
+    The block is the innermost `{ ... }` around the sink (an if/else branch,
+    a try/finally body), or the whole file when the sink is a top-level
+    statement. Only call expressions count, so comments never do.
+    """
+    scope = root
+    best_start = -1
+    for node in _ts_walk(root):
+        if node.type != "statement_block":
+            continue
+        start, end = node.start_point[0] + 1, node.end_point[0] + 1
+        if start <= sink_line <= end and node.start_byte > best_start:
+            scope, best_start = node, node.start_byte
+    for node in _ts_walk(scope):
+        if node.type == "call_expression" and \
+                _ts_callee_last_segment(node, source_bytes) in _TS_MODULE_REGISTRATION_CALLEES:
+            return True
     return False
 
 
@@ -1140,26 +1242,6 @@ def _check_file_level_reachability(source: str) -> bool:
                 if "execute:" in stripped or "execute :" in stripped:
                     return True
         elif signal in source:
-            return True
-    return False
-
-
-def _check_file_level_reachability_strict(source: str) -> bool:
-    """Strict check for module-level sinks.
-
-    Module-level sinks (not inside any function) are only reachable if
-    the file is an MCP server that registers request handlers directly
-    at module level. A file that merely calls tool() to define tools
-    but has the sink in the script body (e.g., fs.writeFile to save a
-    PNG in an example) is NOT agent-reachable.
-
-    Only setRequestHandler and registerTool count as strong signals
-    for module-level reachability. tool() and DynamicStructuredTool
-    define tools but don't make module-level code agent-reachable.
-    """
-    strict_signals = ["setRequestHandler", "registerTool", "addTool"]
-    for signal in strict_signals:
-        if signal in source:
             return True
     return False
 
