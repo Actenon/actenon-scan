@@ -13,9 +13,17 @@ Pass --no-remeasure to fall back to the old behaviour (reading
 committed JSON) for local development without network access. CI must
 NOT use this flag — CI must re-measure.
 
+Repositories are identified by their full `owner/name` everywhere the
+gate compares them (pinned_repos.json "repo", triage entries, findings,
+results "repos" keys). A short pinned name ("agno") is mapped to its full
+name through pinned_repos.json, so committed and re-measured results
+compare the same way.
+
 The gate fails on:
   - Any finding in a repo marked category "control" (precision failure)
   - Any finding not present in the triage file (untriaged)
+  - Any TRUE_POSITIVE triage entry the scanner no longer reports
+    (missing true positive: a recall regression)
   - Any FALSE_POSITIVE without a status (must be "fixed" or "recorded")
   - More than MAX_RECORDED_FP unfixed false positives
   - A recorded false positive older than MAX_FP_AGE_RELEASES releases
@@ -144,27 +152,30 @@ def remeasure_corpus(pinned: dict, work_dir: Path | None = None) -> dict:
         category = repo.get("category", "unknown")
         print(f"[{i+1}/{total}] {name} ({category})...", end=" ", flush=True)
 
+        # Results are keyed by the full owner/name, the identity the triage
+        # entries and committed corpus-results.json use. Keying by the short
+        # name made every re-measured finding look untriaged.
         dest = work_dir / name
         if dest.exists():
             import shutil
             shutil.rmtree(dest)
 
         if not _clone_repo(full_name, sha, dest):
-            results["repos"][name] = {"findings": -1, "error": "clone_failed", "category": category}
+            results["repos"][full_name] = {"findings": -1, "error": "clone_failed", "category": category}
             print("CLONE FAILED")
             continue
 
         findings = _scan_repo(dest)
         print(f"{len(findings)} finding(s)")
 
-        results["repos"][name] = {
+        results["repos"][full_name] = {
             "findings": len(findings),
             "category": category,
             "sha": sha,
         }
         results["total_findings"] += len(findings)
         for f in findings:
-            f["repo"] = name
+            f["repo"] = full_name
             results["findings"].append(f)
 
         # Cleanup
@@ -179,10 +190,21 @@ def remeasure_corpus(pinned: dict, work_dir: Path | None = None) -> dict:
 # ---------------------------------------------------------------------------
 
 
+def _repo_identity(pinned: dict):
+    """Map a pinned short name or full owner/name to the full owner/name."""
+    full_of: dict[str, str] = {}
+    for r in pinned.get("repos", []):
+        full = r.get("repo", r.get("full_name", r["name"]))
+        full_of[full] = full
+        full_of[r["name"]] = full
+    return lambda repo_id: full_of.get(repo_id, repo_id)
+
+
 def check_triage(triage: dict, results: dict, pinned: dict) -> list[str]:
     """Check triage integrity against re-measured results."""
     problems: list[str] = []
     entries = triage.get("entries", [])
+    ident = _repo_identity(pinned)
 
     # ── Check FALSE_POSITIVE entries ──
     false_positives = [e for e in entries if e.get("verdict") == "FALSE_POSITIVE"]
@@ -235,18 +257,32 @@ def check_triage(triage: dict, results: dict, pinned: dict) -> list[str]:
             pass
 
     # ── Every finding must be triaged ──
-    triaged = {(e["repo"], e["file"], e["line"], e["rule_id"]) for e in entries}
+    triaged = {(ident(e["repo"]), e["file"], e["line"], e["rule_id"]) for e in entries}
+    found = {(ident(f["repo"]), f["file"], f["line"], f["rule_id"]) for f in results.get("findings", [])}
     for f in results.get("findings", []):
-        key = (f["repo"], f["file"], f["line"], f["rule_id"])
+        key = (ident(f["repo"]), f["file"], f["line"], f["rule_id"])
         if key not in triaged:
             problems.append(
-                f"UNTRIAGED finding: {f['repo']} {f['file']}:{f['line']} ({f['rule_id']})"
+                f"UNTRIAGED finding: {key[0]} {f['file']}:{f['line']} ({f['rule_id']})"
+            )
+
+    # ── Every triaged true positive must still be reported ──
+    # Without this, a detector change that silently drops a hand-triaged
+    # true positive passes the gate.
+    for e in entries:
+        if e.get("verdict") != "TRUE_POSITIVE":
+            continue
+        key = (ident(e["repo"]), e["file"], e["line"], e["rule_id"])
+        if key not in found:
+            problems.append(
+                f"MISSING TRUE POSITIVE: {key[0]} {e['file']}:{e['line']} ({e['rule_id']}) "
+                f"is triaged TRUE_POSITIVE but was not reported"
             )
 
     # ── Control repo findings are precision failures ──
-    controls = {r["name"] for r in pinned["repos"] if r.get("category") == "control"}
+    controls = {ident(r["name"]) for r in pinned["repos"] if r.get("category") == "control"}
     for name, data in results.get("repos", {}).items():
-        if name in controls and data.get("findings", 0):
+        if ident(name) in controls and data.get("findings", 0):
             problems.append(
                 f"CONTROL REPO FINDING: {name} produced {data['findings']} finding(s). "
                 f"Non-agent libraries must produce zero."
