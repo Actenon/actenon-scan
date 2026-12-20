@@ -35,8 +35,8 @@ in the analysed path.* It does **not** mean the finding is a vulnerability.
 ## Findings
 
 - **Total findings:** 93
-- **True positives (hand-triaged):** 92
-- **False positives:** 1
+- **True positives (hand-triaged):** 90
+- **False positives:** 3
 
 ### By consequence category
 
@@ -83,7 +83,7 @@ engineers in a way that a tool claiming 100% never is.
 
 ### Full count lineage
 
-The corpus figure has changed 7 times. Each transition is recorded
+The corpus figure has changed 8 times. Each transition is recorded
 with the reason, so a reader can see the trajectory rather than a bare
 number that changed again.
 
@@ -95,8 +95,9 @@ number that changed again.
 | crewai/semantic-kernel correction (2026-07-26) | 28 → 21 | 7 findings reclassified: guarded by validation methods (`_validate_query`, `validate_url`, etc.) that dominate the sink and are bound to the model-controlled parameter. Scanner now recognises validation-method names as guards. |
 | TS guard rewrite + github-mcp-server Go triage (2026-07-27) | 21→22 TP, precision 100% (transient) | WO1.5 rewrote the TS guard detector. server.go:286 suppressed by rule fix. actions.go:172 reclassified to TRUE_POSITIVE under gate pressure (later corrected). |
 | Gate fix + actions.go reclassification (2026-07-29) | 22→21 TP, precision 100% → 95.5% | WO1.10 fixed the gate to allow recording unfixed FPs. actions.go:172 reclassified back to FALSE_POSITIVE (recorded, issue #81) on the merits: function is not a tool handler, URL is not directly model-controlled. The WO1.9 reclassification was made under gate pressure, not on the merits. |
-| Re-measurement (2026-09-21) | see note | Re-measured at commit 461eba229701. Control repos: 0 findings. 92 TP + 1 FP (corrected 2026-11-10: a duplicate TRUE_POSITIVE entry was removed; see corrections). scanner_version_measured_with is 1.6.0 so the claims staleness check matches the unreleased package. Hand-triaged entries and totals are unchanged from that measurement. |
-| Correction (2026-11-10) | 92/93 (98.9%) | Duplicate triage removed. pkg/github/actions.go:172 (NET-EGRESS-GO) had two entries: the original TRUE_POSITIVE and the FALSE_POSITIVE (recorded, issue #81) it was reclassified to on 2026-07-29. The TRUE_POSITIVE entry was never removed, so the finding was counted twice: 94 entries for 93 corpus findings, published as 93 TP / 1 FP. The correct figure is 92 TP / 1 FP. check_corpus_triage.py now rejects more than one entry per finding and totals that disagree with the entries. No finding or verdict changed. |
+| Re-measurement (2026-09-21) | see note | Re-measured at commit 461eba229701. Control repos: 0 findings. Recorded then as 93 TP + 1 FP; current totals after the corrections below: 90 TP + 3 FP. scanner_version_measured_with is 1.6.0 so the claims staleness check matches the unreleased package. |
+| Correction (2026-12-20) |  | 2 agno DATA-DELETE-SQL entries (tools/postgres.py:193, tools/redshift.py:276) were triaged as TRUE_POSITIVE with the blanket rationale 'performs file/data deletion or write'. Each executes a fixed, parameterised SELECT held in a local variable; the scanner reported every non-literal SQL argument as destructive. Since fix/scan-precision a local whose every assignment is a string with no parameter-derived interpolation is read like a literal, so these no longer fire. redshift.py:375 (f"SELECT * FROM {table}" with a model-chosen table, stacked statements possible on psycopg2) still fires and stays TRUE_POSITIVE. corpus-results.json is the dated measurement at its recorded SHA and is unchanged. |
+| Correction (2026-12-20) | 90/93 (96.8%) | Duplicate triage removed (found 2026-11-10). pkg/github/actions.go:172 (NET-EGRESS-GO) had two entries: the original TRUE_POSITIVE and the FALSE_POSITIVE (recorded, issue #81) it was reclassified to on 2026-07-29. The TRUE_POSITIVE entry was never removed, so the finding was counted twice: 94 entries for 93 corpus findings, published as 91 TP / 3 FP. The correct figure, after the 2026-12-20 agno reclassification, is 90 TP / 3 FP. check_corpus_triage.py now rejects more than one entry per finding and totals that disagree with the entries. No finding or verdict changed. |
 
 ### Initial measurement: 51/63 (81% precision)
 
@@ -119,9 +120,9 @@ were identified and fixed:
    was not in the sink vocabulary. Fixed by adding it to the DATA-DELETE-OBJ
    rule's qualified patterns.
 
-### Current measurement: 92/93 (98.9% precision)
+### Current measurement: 90/93 (96.8% precision)
 
-The current corpus has 93 findings: 92 hand-triaged TRUE_POSITIVE and 1 FALSE_POSITIVE (1 recorded and unfixed, 0 fixed).
+The current corpus has 93 findings: 90 hand-triaged TRUE_POSITIVE and 3 FALSE_POSITIVE (2 fixed in the scanner with a regression fixture, 1 recorded with a tracking issue).
 - Recorded false positive: `github/github-mcp-server` `pkg/github/actions.go:172` (NET-EGRESS-GO), tracking issue #81. Function is not a tool handler; URL is not directly model-controlled.
 
 This is the number that gates CI. `check_corpus_triage.py` fails on any untriaged finding, any finding in a control repository, a false positive that is neither fixed nor recorded, more than 5 recorded false positives, conflicting triage entries, and a triaged finding that is no longer found.

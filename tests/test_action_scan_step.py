@@ -203,3 +203,14 @@ def test_scan_step_is_quiet_when_everything_was_analysed(tmp_path: Path) -> None
     (work / "ok.py").write_text("x = 1\n")
     out = _run_scan_step(work, {})
     assert "::warning" not in out["_stdout"], out["_stdout"]
+
+
+def test_pr_workflow_fails_when_scanner_errors() -> None:
+    """Operational failures must not be hidden as a successful PR scan."""
+    workflow = ROOT / ".github" / "workflows" / "actenon-scan-pr.yml"
+    data = yaml.safe_load(workflow.read_text(encoding="utf-8"))
+    scan_step = next(
+        step for step in data["jobs"]["scan"]["steps"]
+        if step.get("name") == "Scan changed files"
+    )
+    assert "|| true" not in scan_step["run"]

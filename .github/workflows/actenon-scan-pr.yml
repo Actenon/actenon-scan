@@ -43,12 +43,12 @@ jobs:
     if: github.event.pull_request.head.repo.full_name == github.repository
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
 
       - name: Set up Python
-        uses: actions/setup-python@v7
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: '3.12'
 
@@ -76,7 +76,7 @@ jobs:
           echo "$CHANGED" > /tmp/changed-files.txt
           actenon-scan scan . --changed-only origin/${{ github.base_ref }} \
             --format markdown --fail-on none --output /tmp/scan-report.md \
-            --no-cache 2>&1 || true
+            --no-cache
 
           # Check if the report has findings.
           if grep -q "findings in\|consequential actions" /tmp/scan-report.md; then

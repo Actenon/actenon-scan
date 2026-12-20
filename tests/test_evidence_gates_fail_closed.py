@@ -209,7 +209,7 @@ def test_study_never_claims_zero_false_positives_when_one_is_recorded():
           "rationale": "not a tool handler"}
     text = "\n".join(study.current_measurement_lines([TP, fp]))
     assert "### Current measurement: 1/2 (50.0% precision)" in text
-    assert "1 FALSE_POSITIVE (1 recorded and unfixed, 0 fixed)" in text
+    assert "1 FALSE_POSITIVE (0 fixed in the scanner with a regression fixture, 1 recorded with a tracking issue)" in text
     assert "tracking issue #81" in text
     for overclaim in ("Zero false positives", "stayed at zero", "all hand-triaged as TRUE_POSITIVE"):
         assert overclaim not in text

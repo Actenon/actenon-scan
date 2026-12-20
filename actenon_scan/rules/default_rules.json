@@ -109,7 +109,7 @@
     {
       "id": "DATA-DELETE-FILE",
       "category": "data_destruction",
-      "severity": "high",
+      "severity": "medium",
       "cwe": "CWE-862",
       "owasp": "LLM06",
       "description": "File/directory deletion call (bare function name)",
@@ -124,12 +124,18 @@
           "rmtree"
         ]
       },
-      "priority": 20
+      "priority": 20,
+      "escalate_when": {
+        "type": "derives_from_param",
+        "receiver": true,
+        "any_arg": true,
+        "severity": "high"
+      }
     },
     {
       "id": "DATA-DELETE-OS",
       "category": "data_destruction",
-      "severity": "high",
+      "severity": "medium",
       "cwe": "CWE-862",
       "owasp": "LLM06",
       "description": "File/directory deletion via os/shutil/pathlib module calls",
@@ -149,7 +155,19 @@
           "removedirs"
         ]
       },
-      "priority": 20
+      "priority": 20,
+      "escalate_when": {
+        "type": "derives_from_param",
+        "receiver": true,
+        "arg_positions": [
+          0
+        ],
+        "arg_keywords": [
+          "path",
+          "name"
+        ],
+        "severity": "high"
+      }
     },
     {
       "id": "DATA-DELETE-OBJ",
@@ -545,7 +563,7 @@
     {
       "id": "EXEC-CODE",
       "category": "code_execution",
-      "severity": "high",
+      "severity": "medium",
       "cwe": "CWE-94",
       "owasp": "LLM06",
       "description": "Arbitrary code execution (exec/eval) from an agent tool",
@@ -556,12 +574,23 @@
           "eval"
         ]
       },
-      "priority": 10
+      "priority": 10,
+      "escalate_when": {
+        "type": "derives_from_param",
+        "arg_positions": [
+          0
+        ],
+        "arg_keywords": [
+          "source",
+          "code"
+        ],
+        "severity": "high"
+      }
     },
     {
       "id": "EXEC-SHELL",
       "category": "shell_execution",
-      "severity": "high",
+      "severity": "medium",
       "cwe": "CWE-78",
       "owasp": "LLM06",
       "description": "Shell/command execution via subprocess/os",
@@ -586,7 +615,20 @@
           "pty.spawn"
         ]
       },
-      "priority": 10
+      "priority": 10,
+      "escalate_when": {
+        "type": "derives_from_param",
+        "arg_positions": [
+          0
+        ],
+        "arg_keywords": [
+          "args",
+          "cmd",
+          "command",
+          "executable"
+        ],
+        "severity": "high"
+      }
     },
     {
       "id": "EXEC-CONTAINER",
@@ -649,7 +691,7 @@
     {
       "id": "FILE-WRITE",
       "category": "file_mutation",
-      "severity": "high",
+      "severity": "medium",
       "cwe": "CWE-73",
       "owasp": "LLM06",
       "description": "File write/move/permission change via os/shutil/Path",
@@ -674,19 +716,35 @@
           "shutil.rmtree"
         ]
       },
-      "priority": 10
+      "priority": 10,
+      "escalate_when": {
+        "type": "derives_from_param",
+        "receiver": true,
+        "any_arg": true,
+        "severity": "high"
+      }
     },
     {
       "id": "FILE-OPEN-WRITE",
       "category": "file_mutation",
-      "severity": "high",
+      "severity": "medium",
       "cwe": "CWE-73",
       "owasp": "LLM06",
       "description": "File open in write/append mode",
       "match": {
         "type": "open_write"
       },
-      "priority": 10
+      "priority": 10,
+      "escalate_when": {
+        "type": "derives_from_param",
+        "arg_positions": [
+          0
+        ],
+        "arg_keywords": [
+          "file"
+        ],
+        "severity": "high"
+      }
     },
     {
       "id": "NET-EGRESS",

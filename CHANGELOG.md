@@ -227,6 +227,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### CI
+
+- Fail the reusable PR scan workflow when the scanner exits unsuccessfully,
+  rather than silently reporting a successful scan.
+
 ### Repository-level analysis: honesty disclosure
 
 > **Correction note (2026-09-20):** A previous version of this entry

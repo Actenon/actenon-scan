@@ -87,11 +87,16 @@ TS_SINK_RULES: list[dict[str, Any]] = [
             "exec",
             "spawn",
             "spawnSync",
+            "execFile",
             "execFileSync",
             "child_process.exec",
             "child_process.execSync",
             "child_process.spawn",
             "child_process.spawnSync",
+            "child_process.execFile",
+            "child_process.execFileSync",
+            "Bun.spawn",
+            "Bun.spawnSync",
         ],
         # Work Order 1.8: `exec` and `spawn` are bare globals that collide
         # with common member expressions:
@@ -104,12 +109,27 @@ TS_SINK_RULES: list[dict[str, Any]] = [
         # Bare `exec`/`spawn` calls where the identifier is imported from
         # "child_process" ARE shell execution and must still flag. The
         # matching loop resolves imports to verify this.
-        "bare_only_patterns": ["exec", "spawn"],
+        "bare_only_patterns": ["exec", "spawn", "execFile"],
         # When the call is a member expression (X.exec / X.spawn / X.fetch),
         # flag only if the receiver X is a recognised shell/global binding.
         # For exec/spawn: "child_process" and common alias "cp" are genuine.
         # Other receivers (SAFE, pool, regex) are not shell execution.
         "global_receivers": ["child_process", "cp"],
+    },
+    # ── code_execution ────────────────────────────────────────────
+    {
+        "id": "EXEC-CODE",
+        "category": "code_execution",
+        "severity": "high",
+        "description": "Dynamic code execution via eval or vm context",
+        "patterns": [
+            "eval",
+            "vm.runInNewContext",
+            "vm.runInContext",
+            "vm.runInThisContext",
+        ],
+        "bare_only_patterns": ["eval"],
+        "global_receivers": ["globalThis", "window"],
     },
     # ── file_mutation ─────────────────────────────────────────────
     {
@@ -127,6 +147,8 @@ TS_SINK_RULES: list[dict[str, Any]] = [
             "fs.promises.rm",
             "fs.promises.unlink",
             "fs.promises.rmdir",
+            "Deno.remove",
+            "Deno.removeSync",
             "rimraf",
         ],
     },
@@ -134,14 +156,23 @@ TS_SINK_RULES: list[dict[str, Any]] = [
         "id": "FILE-WRITE",
         "category": "file_mutation",
         "severity": "medium",
-        "description": "File write via fs.writeFile",
+        "description": "File write or mutation via fs/Bun/Deno",
         "patterns": [
             "fs.writeFile",
             "fs.writeFileSync",
             "fs.appendFile",
             "fs.appendFileSync",
+            "fs.rename",
+            "fs.renameSync",
+            "fs.copyFile",
+            "fs.copyFileSync",
             "fs.promises.writeFile",
             "fs.promises.appendFile",
+            "fs.promises.rename",
+            "fs.promises.copyFile",
+            "Bun.write",
+            "Deno.writeTextFile",
+            "Deno.writeFile",
         ],
     },
     # ── data_destruction ──────────────────────────────────────────
@@ -229,9 +260,93 @@ TS_SINK_RULES: list[dict[str, Any]] = [
         "id": "SECRET-READ",
         "category": "credential_access",
         "severity": "high",
-        "description": "Credential access via process.env",
+        "description": "Secret/credential retrieval from secrets manager",
         "patterns": [
-            "process.env",
+            "GetSecretValueCommand",
+            "GetParameterCommand",
+            "GetParametersCommand",
+            "GetParametersByPathCommand",
+            "secretsManager.getSecretValue",
+            "secretsmanager.getSecretValue",
+            "ssm.getParameter",
+            "ssm.getParameters",
+            "secretClient.getSecret",
+            "secretManagerClient.accessSecretVersion",
+            "vault.read",
+        ],
+    },
+    # ── communication ─────────────────────────────────────────────
+    {
+        "id": "COMMUNICATION-SEND",
+        "category": "communication",
+        "severity": "high",
+        "description": "Outbound email/message send in agent tool",
+        "patterns": [
+            "transporter.sendMail",
+            "mailer.sendMail",
+            "resend.emails.send",
+            "sgMail.send",
+            "slack.chat.postMessage",
+            "webClient.chat.postMessage",
+            "twilio.messages.create",
+            "sns.publish",
+            "PublishCommand",
+            "SendEmailCommand",
+        ],
+    },
+    # ── repository_mutation ───────────────────────────────────────
+    {
+        "id": "REPOSITORY-MUTATION",
+        "category": "repository_mutation",
+        "severity": "medium",
+        "description": "Git or GitHub repository mutation in agent tool",
+        "patterns": [
+            "octokit.repos.createOrUpdateFileContents",
+            "octokit.repos.deleteFile",
+            "octokit.pulls.merge",
+            "octokit.git.deleteRef",
+            "octokit.rest.repos.createOrUpdateFileContents",
+            "octokit.rest.repos.deleteFile",
+            "octokit.rest.pulls.merge",
+            "octokit.rest.repos.delete",
+            "git.push",
+            "git.reset",
+        ],
+    },
+    # ── browser_action ────────────────────────────────────────────
+    {
+        "id": "BROWSER-ACTION",
+        "category": "browser_action",
+        "severity": "medium",
+        "description": "Browser automation navigation or interaction",
+        "patterns": [
+            "page.click",
+            "page.fill",
+            "page.type",
+            "page.press",
+            "page.goto",
+            "page.evaluate",
+            "locator.click",
+            "locator.fill",
+        ],
+    },
+    # ── deployment ────────────────────────────────────────────────
+    {
+        "id": "DEPLOY-K8S",
+        "category": "deployment",
+        "severity": "high",
+        "description": "Kubernetes or container deployment mutation",
+        "patterns": [
+            "k8sApi.createNamespacedDeployment",
+            "k8sApi.patchNamespacedDeployment",
+            "k8sApi.replaceNamespacedDeployment",
+            "k8sApi.deleteNamespacedDeployment",
+            "k8sApi.deleteNamespacedPod",
+            "appsV1Api.createNamespacedDeployment",
+            "appsV1Api.patchNamespacedDeployment",
+            "appsV1Api.deleteNamespacedDeployment",
+            "docker.createContainer",
+            "container.exec",
         ],
     },
 ]
@@ -241,14 +356,17 @@ TS_SINK_RULES: list[dict[str, Any]] = [
 TS_REACHABILITY_SIGNALS: list[str] = [
     # MCP SDK (low-level)
     "setRequestHandler",
-    # MCP SDK (high-level McpServer)
+    # MCP SDK (high-level McpServer) & FastMCP
     "registerTool",
     "server.tool",
+    "addTool",
     # @modelcontextprotocol/sdk import
     "@modelcontextprotocol/sdk",
-    # LangChain.js
+    # LangChain.js / Mastra / VoltAgent
     "DynamicStructuredTool",
-    "tool(",  # from @langchain/core
+    "StructuredTool",
+    "createTool",
+    "tool(",  # from @langchain/core or Vercel AI SDK
     # Vercel AI SDK
     "execute:",  # tools: { name: { execute } }
 ]
@@ -369,6 +487,11 @@ def analyze_typescript_file(
     # Tool names declared in schema literals, for raw tool-schema dispatch.
     declared_tool_names = _ts_declared_tool_names(tree.root_node)
 
+    # Registration facts read from the syntax tree once per file, so the
+    # reachability checks below never treat a comment, a type annotation or a
+    # function's own declaration as a tool registration.
+    registration_ctx = _ts_registration_context(tree.root_node, source_bytes)
+
     # Work Order 1.8: also build a map from call line/col to the actual
     # call_expression node, so we can inspect whether the function is a
     # bare identifier or a member_expression. _extract_calls flattens
@@ -377,8 +500,8 @@ def analyze_typescript_file(
     # receiver. We need the node to check the receiver type.
     call_nodes_by_pos: dict[tuple[int, int], object] = {}
     for node in _ts_walk(tree.root_node):
-        if node.type == "call_expression":
-            func_node = node.child_by_field_name("function")
+        if node.type in ("call_expression", "new_expression"):
+            func_node = node.child_by_field_name("function") or node.child_by_field_name("constructor")
             if func_node is not None:
                 call_nodes_by_pos[(node.start_point[0] + 1, node.start_point[1])] = func_node
 
@@ -418,7 +541,7 @@ def analyze_typescript_file(
                         # identifier is imported from child_process. If not
                         # imported, it's ambiguous — flag it (prefer false
                         # positive over false negative on shell execution).
-                        if pattern in ("exec", "spawn"):
+                        if pattern in ("exec", "spawn", "execFile"):
                             if pattern not in child_process_bindings:
                                 # Not imported from child_process. Could be
                                 # a user-defined function or a global. We
@@ -434,7 +557,7 @@ def analyze_typescript_file(
                         # Check the receiver against global_receivers.
                         if actual_receiver in global_receivers:
                             pass  # global receiver — flag (e.g., window.fetch)
-                        elif actual_receiver in child_process_bindings and pattern in ("exec", "spawn"):
+                        elif actual_receiver in child_process_bindings and pattern in ("exec", "spawn", "execFile"):
                             pass  # cp.exec / child_process.exec — flag
                         else:
                             continue  # arbitrary receiver — no match (SAFE.exec, pool.spawn)
@@ -446,7 +569,7 @@ def analyze_typescript_file(
                         if last_seg == pattern:
                             if actual_receiver in global_receivers:
                                 pass
-                            elif actual_receiver in child_process_bindings and pattern in ("exec", "spawn"):
+                            elif actual_receiver in child_process_bindings and pattern in ("exec", "spawn", "execFile"):
                                 pass
                             elif "." in call_name and call_name.startswith(tuple(global_receivers)):
                                 # e.g., "child_process.exec" — receiver is "child_process"
@@ -468,8 +591,20 @@ def analyze_typescript_file(
                     continue  # no match — try next pattern
                 # Match found — proceed to reachability + guard check
                 # PER-FUNCTION reachability check
-                if not _is_call_reachable(tree, lang, source, line, col, declared_tool_names):
+                if not _is_call_reachable(
+                    tree, lang, source, line, col, declared_tool_names, registration_ctx
+                ):
                     break  # not reachable — exit for-pattern loop
+                # Removing a temp file this same function created (a
+                # `${path}.${randomBytes(..)}.tmp` name, or an fs.mkdtemp
+                # directory) leaves no net change: not a consequential
+                # deletion, so no finding for this call.
+                if rule["id"].startswith("DATA-DELETE"):
+                    del_call = _find_call_at_line(tree, line, source_bytes, call_name)
+                    del_scope = _find_enclosing_ts_function(tree, line)
+                    if del_call is not None and del_scope is not None and \
+                            _ts_deletes_own_temp(del_call, del_scope, source_bytes):
+                        break
                 # Work Order 1.5: soundness guard check (ported from go.py).
                 # Replaces the lexical _is_guarded heuristic.
                 guard_status = ""
@@ -487,6 +622,18 @@ def analyze_typescript_file(
                         )
                         guard_status = gs
                         guard_message = gm
+                # eval() of a string first reduced to digits and arithmetic
+                # operators (`x.replace(/[^0-9+\-*/().\s]/g, "")`) cannot name
+                # an identifier, so it cannot run code: recorded as a guarded
+                # capability, not a finding.
+                if rule["id"] == "EXEC-CODE" and not guard_status:
+                    eval_call = _find_call_at_line(tree, line, source_bytes, call_name)
+                    scope = enclosing_func if enclosing_func is not None else tree.root_node
+                    if eval_call is not None and _ts_eval_input_is_arithmetic_only(
+                        eval_call, scope, source_bytes
+                    ):
+                        guard_status = "guarded"
+                        guard_message = "argument is filtered to digits and arithmetic operators before eval"
                 # Work Order 2.1: do NOT suppress guarded findings here.
                 # Return them with guard_status="guarded" so the engine can
                 # record them as GUARD_FOUND capabilities. The engine decides
@@ -529,6 +676,7 @@ def _is_call_reachable(
     sink_line: int,
     sink_col: int | None = None,
     declared_tool_names: set[str] | None = None,
+    registration_ctx: dict | None = None,
 ) -> bool:
     """Check if a specific call at sink_line is inside an agent-reachable function.
 
@@ -556,6 +704,9 @@ def _is_call_reachable(
     are NOT tool handlers.
     """
     source_lines = source.split("\n")
+    source_bytes = source.encode("utf-8")
+    if registration_ctx is None:
+        registration_ctx = _ts_registration_context(tree.root_node, source_bytes)
 
     # Strategy: walk the AST to find the enclosing function/method of
     # the sink line. Then check if that function is a tool handler.
@@ -571,23 +722,31 @@ def _is_call_reachable(
         # sink in the script body (e.g., fs.writeFile to save a PNG)
         # is NOT agent-reachable — the sink runs at script load time,
         # not when an agent calls a tool.
-        return _check_file_level_reachability_strict(source)
+        #
+        # Only the block the sink sits in counts: a fixture whose `serve`
+        # branch registers a handler does not make the sink in its `init`
+        # branch reachable, and a registration word in a comment counts for
+        # nothing (the check reads call expressions, not text).
+        return _ts_module_sink_reachable(tree.root_node, sink_line, source_bytes)
     else:
         # Sink is inside a function. Check if THAT function is a tool handler.
-        func_text = _node_text(enclosing_func, source_lines)
-        if _is_tool_handler(func_text, source):
+        # Read its code with comments and type annotations blanked: a comment
+        # naming the MCP SDK, or a parameter typed `execute: (x: T) => U`, is
+        # not a registration.
+        func_text = _ts_code_text(enclosing_func, source_bytes)
+        if _is_tool_handler(func_text, registration_ctx["code_source"]):
             return True
 
-        # Check if this is a NAMED function whose name appears in a
-        # tool registration elsewhere in the file.
+        # Check if this is a NAMED function whose name is passed (or called)
+        # inside the arguments of a tool registration in this file.
         func_name = _get_function_name(enclosing_func, source_lines)
-        if func_name and _is_name_in_tool_registration(func_name, source):
+        if func_name and _is_name_in_tool_registration(func_name, registration_ctx):
             return True
 
         # Check if the enclosing function is an arrow function or
         # anonymous function that is directly passed as an argument
         # to a tool registration call.
-        if _is_inline_handler(enclosing_func, source_lines):
+        if _is_inline_handler(enclosing_func, registration_ctx["code_source"].split("\n")):
             return True
 
         # Class method reachability: if the sink is in a method of a class
@@ -597,7 +756,9 @@ def _is_call_reachable(
         #   class MemoryStore { saveGraph() { fs.writeFile(...) } }
         #   const store = new MemoryStore();
         #   server.registerTool("name", ..., () => store.createEntities(...))
-        if _is_method_of_tool_class(enclosing_func, tree, source_lines, source):
+        if _is_method_of_tool_class(
+            enclosing_func, tree, source_lines, registration_ctx["code_source"]
+        ):
             return True
 
         # Raw tool-schema dispatch (r07): the sink is in the branch that a
@@ -710,40 +871,249 @@ def _get_function_name(node, source_lines: list[str]) -> str | None:
     return None
 
 
-def _is_name_in_tool_registration(func_name: str, source: str) -> bool:
-    """Check if a function name appears as an argument to a tool registration.
+def _is_name_in_tool_registration(func_name: str, registration_ctx: dict) -> bool:
+    """Check if a function name is used inside a tool registration call.
 
     This catches patterns like:
       tool("name", myHandler)
       server.tool("name", myHandler)
+      server.registerTool("name", schema, (args) => myHandler(args))
       setRequestHandler(Schema, myHandler)
-      DynamicStructuredTool({ func: myHandler })
+      new DynamicStructuredTool({ func: myHandler })
+
+    The names come from the syntax tree (see _ts_registration_context): only
+    identifiers inside a registration call's arguments count. Before, a name
+    counted if it appeared anywhere in a file that contained the word
+    `registerTool`, so every function in a tool server, including its own
+    lock and cleanup helpers, read as a tool handler. Helpers reached only
+    through further calls are left to the repository-level transitive pass,
+    which reports the call path it proved.
     """
-    for signal in TS_REACHABILITY_SIGNALS:
-        if signal == "tool(":
-            # Check if func_name appears in a line containing tool(
-            for line in source.split("\n"):
-                stripped = line.strip()
-                if stripped.startswith("import ") or stripped.startswith("from "):
-                    continue
-                if stripped.startswith("//"):
-                    continue
-                if "tool(" in stripped and func_name in stripped:
-                    return True
-        elif signal == "setRequestHandler":
-            if "setRequestHandler" in source and func_name in source:
-                # Check they appear on the same or adjacent lines
-                lines = source.split("\n")
-                for i, line in enumerate(lines):
-                    if "setRequestHandler" in line:
-                        # Check this line and next 2 lines for func_name
-                        for j in range(i, min(i + 3, len(lines))):
-                            if func_name in lines[j]:
-                                return True
-        elif signal == "DynamicStructuredTool":
-            if "DynamicStructuredTool" in source and func_name in source:
-                return True
+    return func_name in registration_ctx["registered_names"]
+
+
+# Callees that register a tool handler (last segment of the callee). `tool`
+# covers the bare LangChain/Vercel factory and `server.tool(...)`.
+_TS_REGISTRATION_CALLEES = frozenset({
+    "registerTool", "tool", "addTool", "createTool", "setRequestHandler",
+    "DynamicStructuredTool", "StructuredTool",
+})
+# Registrations that make module-level code part of a tool server.
+_TS_MODULE_REGISTRATION_CALLEES = frozenset({"setRequestHandler", "registerTool", "addTool"})
+# Nodes that are not executable code; blanked before any text-signal match.
+_TS_NON_CODE_NODES = frozenset({
+    "comment", "type_annotation", "type_alias_declaration", "interface_declaration",
+})
+
+
+def _ts_callee_last_segment(node, source_bytes: bytes) -> str:
+    """Last name segment of a call's callee: `server.registerTool(...)` -> `registerTool`."""
+    if node.type == "call_expression":
+        fn = node.child_by_field_name("function")
+    elif node.type == "new_expression":
+        fn = node.child_by_field_name("constructor")
+    else:
+        return ""
+    if fn is None:
+        return ""
+    if fn.type == "member_expression":
+        prop = fn.child_by_field_name("property")
+        return _ts_node_text(prop, source_bytes) if prop is not None else ""
+    if fn.type == "identifier":
+        return _ts_node_text(fn, source_bytes)
+    return ""
+
+
+def _ts_code_text(node, source_bytes: bytes) -> str:
+    """The node's source with comments and type-level syntax replaced by spaces.
+
+    Line breaks are kept, so line-anchored signals still line up.
+    """
+    base = node.start_byte
+    buf = bytearray(source_bytes[base:node.end_byte])
+    for n in _ts_walk(node):
+        if n is not node and n.type in _TS_NON_CODE_NODES:
+            for i in range(n.start_byte - base, n.end_byte - base):
+                if buf[i] not in (10, 13):
+                    buf[i] = 32
+    return buf.decode("utf-8", errors="replace")
+
+
+def _ts_registration_context(root, source_bytes: bytes) -> dict:
+    """Registration facts for one file, read from the syntax tree.
+
+    registered_names: identifiers (and member properties) that occur inside
+        the arguments of a tool-registration call, i.e. handlers passed by
+        name and functions an inline handler calls directly.
+    code_source: the whole file with comments and type annotations blanked,
+        for the remaining text-signal checks.
+    """
+    names: set[str] = set()
+    for node in _ts_walk(root):
+        if node.type not in ("call_expression", "new_expression"):
+            continue
+        if _ts_callee_last_segment(node, source_bytes) not in _TS_REGISTRATION_CALLEES:
+            continue
+        args = node.child_by_field_name("arguments")
+        if args is None:
+            continue
+        for n in _ts_walk(args):
+            if n.type in ("identifier", "shorthand_property_identifier"):
+                names.add(_ts_node_text(n, source_bytes))
+            elif n.type == "property_identifier" and n.parent is not None \
+                    and n.parent.type == "member_expression":
+                names.add(_ts_node_text(n, source_bytes))
+    return {"registered_names": names, "code_source": _ts_code_text(root, source_bytes)}
+
+
+def _ts_module_sink_reachable(root, sink_line: int, source_bytes: bytes) -> bool:
+    """Whether a module-level sink shares its block with a tool registration.
+
+    The block is the innermost `{ ... }` around the sink (an if/else branch,
+    a try/finally body), or the whole file when the sink is a top-level
+    statement. Only call expressions count, so comments never do.
+    """
+    scope = root
+    best_start = -1
+    for node in _ts_walk(root):
+        if node.type != "statement_block":
+            continue
+        start, end = node.start_point[0] + 1, node.end_point[0] + 1
+        if start <= sink_line <= end and node.start_byte > best_start:
+            scope, best_start = node, node.start_byte
+    for node in _ts_walk(scope):
+        if node.type == "call_expression" and \
+                _ts_callee_last_segment(node, source_bytes) in _TS_MODULE_REGISTRATION_CALLEES:
+            return True
     return False
+
+
+# Characters an arithmetic-only allowlist may keep: none of them can start an
+# identifier, a string, a template, a property access by name, or a block.
+_TS_ARITHMETIC_CHARS = frozenset("0123456789+-*/%().,^&|~<>! \t\n\r")
+_TS_ARITHMETIC_ESCAPES = frozenset("sd+-*/.()^%|&~<>!")
+
+
+def _ts_charclass_is_arithmetic(pattern: str) -> bool:
+    """True for a regex that is exactly one negated class of arithmetic characters."""
+    if not (pattern.startswith("[^") and pattern.endswith("]")) or len(pattern) < 4:
+        return False
+    body = pattern[2:-1]
+    i = 0
+    while i < len(body):
+        c = body[i]
+        if c == "\\":
+            if i + 1 >= len(body) or body[i + 1] not in _TS_ARITHMETIC_ESCAPES:
+                return False
+            i += 2
+            continue
+        if c == "]" or c == "[":
+            return False
+        if i + 2 < len(body) and body[i + 1] == "-" and body[i + 2] != "\\":
+            lo, hi = c, body[i + 2]
+            if not (lo.isdigit() and hi.isdigit()):
+                return False
+            i += 3
+            continue
+        if c not in _TS_ARITHMETIC_CHARS:
+            return False
+        i += 1
+    return True
+
+
+def _ts_is_arithmetic_filter_call(node, source_bytes: bytes) -> bool:
+    """`expr.replace(/[^<arithmetic>]/g, "")` (or replaceAll)."""
+    if node is None or node.type != "call_expression":
+        return False
+    fn = node.child_by_field_name("function")
+    if fn is None or fn.type != "member_expression":
+        return False
+    prop = fn.child_by_field_name("property")
+    if prop is None or _ts_node_text(prop, source_bytes) not in ("replace", "replaceAll"):
+        return False
+    args = node.child_by_field_name("arguments")
+    named = [c for c in args.named_children if c.type != "comment"] if args is not None else []
+    if len(named) != 2 or named[0].type != "regex":
+        return False
+    pat = named[0].child_by_field_name("pattern")
+    flags = named[0].child_by_field_name("flags")
+    if pat is None or flags is None or "g" not in _ts_node_text(flags, source_bytes):
+        return False
+    if named[1].type not in ("string", "template_string") or named[1].named_children:
+        return False
+    return _ts_charclass_is_arithmetic(_ts_node_text(pat, source_bytes))
+
+
+def _ts_eval_input_is_arithmetic_only(eval_call, scope, source_bytes: bytes) -> bool:
+    """Whether eval's argument is (bound once to) an arithmetic-only filter call."""
+    args = eval_call.child_by_field_name("arguments")
+    named = [c for c in args.named_children if c.type != "comment"] if args is not None else []
+    if not named:
+        return False
+    arg = named[0]
+    if _ts_is_arithmetic_filter_call(arg, source_bytes):
+        return True
+    if arg.type != "identifier":
+        return False
+    name = _ts_node_text(arg, source_bytes)
+    values = []
+    for n in _ts_walk(scope):
+        if n.type == "variable_declarator":
+            nm = n.child_by_field_name("name")
+            if nm is not None and _ts_node_text(nm, source_bytes) == name:
+                values.append(n.child_by_field_name("value"))
+        elif n.type in ("assignment_expression", "augmented_assignment_expression"):
+            left = n.child_by_field_name("left")
+            if left is not None and _ts_node_text(left, source_bytes) == name:
+                return False
+    return len(values) == 1 and _ts_is_arithmetic_filter_call(values[0], source_bytes)
+
+
+_TS_RANDOM_NAME_CALLS = frozenset({"randomBytes", "randomUUID"})
+_TS_MKDTEMP_CALLS = frozenset({"mkdtemp", "mkdtempSync"})
+
+
+def _ts_is_own_temp_value(value, source_bytes: bytes) -> bool:
+    """A freshly named temp path: `${...}.${randomBytes(..)...}.tmp` or (await) mkdtemp(...)."""
+    if value is None:
+        return False
+    if value.type == "await_expression" and value.named_children:
+        value = value.named_children[0]
+    if value.type == "call_expression":
+        return _ts_callee_last_segment(value, source_bytes) in _TS_MKDTEMP_CALLS
+    if value.type == "template_string":
+        text = _ts_node_text(value, source_bytes)
+        if not text.endswith('.tmp`'):
+            return False
+        return any(
+            n.type == "call_expression" and _ts_callee_last_segment(n, source_bytes) in _TS_RANDOM_NAME_CALLS
+            for n in _ts_walk(value)
+        )
+    return False
+
+
+def _ts_deletes_own_temp(del_call, scope, source_bytes: bytes) -> bool:
+    """Whether a deletion's first argument is a temp path declared once in ``scope``."""
+    args = del_call.child_by_field_name("arguments")
+    named = [c for c in args.named_children if c.type != "comment"] if args is not None else []
+    if not named or named[0].type != "identifier":
+        return False
+    name = _ts_node_text(named[0], source_bytes)
+    values = []
+    for n in _ts_walk(scope):
+        if n.type == "variable_declarator":
+            nm = n.child_by_field_name("name")
+            if nm is not None and _ts_node_text(nm, source_bytes) == name:
+                values.append(n.child_by_field_name("value"))
+        elif n.type in ("assignment_expression", "augmented_assignment_expression"):
+            left = n.child_by_field_name("left")
+            if left is not None and _ts_node_text(left, source_bytes) == name:
+                return False
+        elif n.type in ("required_parameter", "optional_parameter"):
+            pat = n.child_by_field_name("pattern")
+            if pat is not None and _ts_node_text(pat, source_bytes) == name:
+                return False
+    return len(values) == 1 and _ts_is_own_temp_value(values[0], source_bytes)
 
 
 def _is_inline_handler(node, source_lines: list[str]) -> bool:
@@ -773,14 +1143,15 @@ def _is_inline_handler(node, source_lines: list[str]) -> bool:
             elif signal == "execute:":
                 if _TS_EXECUTE_HANDLER.search(line):
                     return True
-            elif signal == "setRequestHandler":
-                if "setRequestHandler" in line:
-                    return True
-            elif signal == "DynamicStructuredTool":
-                if "DynamicStructuredTool" in line:
-                    return True
-            elif signal == "registerTool":
-                if "registerTool" in line:
+            elif signal in (
+                "setRequestHandler",
+                "DynamicStructuredTool",
+                "StructuredTool",
+                "registerTool",
+                "createTool",
+                "addTool",
+            ):
+                if signal in line:
                     return True
     return False
 
@@ -1025,26 +1396,6 @@ def _check_file_level_reachability(source: str) -> bool:
     return False
 
 
-def _check_file_level_reachability_strict(source: str) -> bool:
-    """Strict check for module-level sinks.
-
-    Module-level sinks (not inside any function) are only reachable if
-    the file is an MCP server that registers request handlers directly
-    at module level. A file that merely calls tool() to define tools
-    but has the sink in the script body (e.g., fs.writeFile to save a
-    PNG in an example) is NOT agent-reachable.
-
-    Only setRequestHandler and registerTool count as strong signals
-    for module-level reachability. tool() and DynamicStructuredTool
-    define tools but don't make module-level code agent-reachable.
-    """
-    strict_signals = ["setRequestHandler", "registerTool"]
-    for signal in strict_signals:
-        if signal in source:
-            return True
-    return False
-
-
 def _check_reachability(tree, lang, source: str) -> bool:
     """Check if the file contains any agent-tool reachability signal.
 
@@ -1092,10 +1443,12 @@ def _check_reachability(tree, lang, source: str) -> bool:
 
 
 def _extract_calls(tree, lang) -> list[tuple[str, int, int]]:
-    """Extract all call expressions with their qualified names.
+    """Extract all call/new expressions with their qualified names.
 
-    Uses tree-sitter queries to find call_expression nodes and extracts
-    their qualified name (e.g., stripe.refunds.create, execSync).
+    Uses tree-sitter queries to find call_expression nodes and AST walk
+    for new_expression constructors (such as AWS SDK v3 `new *Command(...)`
+    sinks), extracting their qualified name (e.g., stripe.refunds.create,
+    execSync, GetSecretValueCommand).
     """
     from tree_sitter import Query, QueryCursor
 
@@ -1122,6 +1475,21 @@ def _extract_calls(tree, lang) -> list[tuple[str, int, int]]:
     for node in captures.get("bare", []):
         name = node.text.decode("utf-8")
         calls.append((name, node.start_point[0] + 1, node.start_point[1]))
+
+    # Process constructor instantiations (e.g., new GetSecretValueCommand(...),
+    # new DeleteObjectsCommand(...)), anchoring line/col at the new_expression.
+    for node in _ts_walk(tree.root_node):
+        if node.type != "new_expression":
+            continue
+        ctor = node.child_by_field_name("constructor")
+        if ctor is None:
+            continue
+        if ctor.type == "identifier":
+            calls.append((ctor.text.decode("utf-8"), node.start_point[0] + 1, node.start_point[1]))
+        elif ctor.type == "member_expression":
+            qualified = _get_qualified_name(ctor)
+            if qualified:
+                calls.append((qualified, node.start_point[0] + 1, node.start_point[1]))
 
     return calls
 
@@ -1291,12 +1659,12 @@ def _ts_walk(node):
 
 
 def _ts_get_call_name(call_node, source: bytes) -> str:
-    """Extract the qualified name from a TS call_expression node.
+    """Extract the qualified name from a TS call_expression or new_expression node.
 
-    Handles: bare identifier (execSync), member expression (fs.rmSync),
-    and deeper member expressions (stripe.refunds.create).
+    Handles: bare identifier (execSync, GetSecretValueCommand), member expression
+    (fs.rmSync), and deeper member expressions (stripe.refunds.create).
     """
-    func = call_node.child_by_field_name("function")
+    func = call_node.child_by_field_name("function") or call_node.child_by_field_name("constructor")
     if func is None:
         return ""
     return _ts_node_text(func, source)
@@ -1458,7 +1826,7 @@ def _resolve_child_process_imports(root_node, source: bytes) -> set[str]:
                 if child.type == "string":
                     source_text = _ts_node_text(child, source).strip().strip('"').strip("'")
                     break
-            if source_text != "child_process":
+            if source_text not in ("child_process", "node:child_process"):
                 continue
             # Extract the import clause
             clause = node.child_by_field_name("source")
@@ -1501,7 +1869,7 @@ def _resolve_child_process_imports(root_node, source: bytes) -> set[str]:
                     for arg in args.children:
                         if arg.type == "string":
                             arg_text = _ts_node_text(arg, source).strip().strip('"').strip("'")
-                            if arg_text == "child_process":
+                            if arg_text in ("child_process", "node:child_process"):
                                 name_node = decl.child_by_field_name("name")
                                 if name_node and name_node.type == "identifier":
                                     bindings.add(_ts_node_text(name_node, source))
@@ -1922,7 +2290,7 @@ def _ts_is_explicitly_discarded(guard_call, source: bytes) -> bool:
 
 
 def _find_call_at_line(tree, line: int, source: bytes = b"", call_name: str = ""):
-    """Find the call_expression node at the given line.
+    """Find the call_expression or new_expression node at the given line.
 
     Used by analyze_typescript_file to get the sink_call_node for binding
     analysis. If ``call_name`` and ``source`` are provided, returns the
@@ -1935,7 +2303,7 @@ def _find_call_at_line(tree, line: int, source: bytes = b"", call_name: str = ""
     """
     best_match = None
     for node in _ts_walk(tree.root_node):
-        if node.type != "call_expression":
+        if node.type not in ("call_expression", "new_expression"):
             continue
         start = node.start_point[0] + 1
         end = node.end_point[0] + 1
@@ -1955,6 +2323,25 @@ def _find_call_at_line(tree, line: int, source: bytes = b"", call_name: str = ""
     return best_match
 
 
+def _find_dominating_ts_guard_name(
+    func_node,
+    sink_call_node,
+    source: bytes,
+    guard_patterns: list[str],
+) -> str:
+    """Return the first dominating guard call name before ``sink_call_node``."""
+    sink_line = sink_call_node.start_point[0] + 1
+    sink_start_byte = sink_call_node.start_byte
+    for node in _ts_walk(func_node):
+        if node.type != "call_expression" or node.start_byte >= sink_start_byte:
+            continue
+        cname = _ts_get_call_name(node, source)
+        if cname and _ts_matches_guard_name(cname, guard_patterns):
+            if _ts_dominates(node, sink_line, func_node, source):
+                return cname
+    return ""
+
+
 __all__ = [
     "TSFinding",
     "analyze_typescript_file",
@@ -1971,7 +2358,10 @@ __all__ = [
 # ---------------------------------------------------------------------------
 
 
-def discover_all_ts_sinks(filepath: str | Path) -> list[dict]:
+def discover_all_ts_sinks(
+    filepath: str | Path,
+    guard_patterns: list[str] | None = None,
+) -> list[dict]:
     """Discover ALL sink matches in a TS/JS file, regardless of reachability.
 
     This function is used by the cross-file reachability layer
@@ -1991,19 +2381,14 @@ def discover_all_ts_sinks(filepath: str | Path) -> list[dict]:
       - ``severity`` (str)
       - ``description`` (str)
       - ``call_text`` (str — short text of the call expression)
-
-    This function does NOT run the per-function reachability filter
-    (``_is_call_reachable``) or the guard soundness check. Those are
-    per-file-scan concerns; the cross-file layer does its own
-    reachability reasoning and the per-file scan still runs alongside.
-
-    Only the sink-matching primitives are reused so the rule list and
-    matching semantics stay in lockstep with the per-file detector.
+      - ``guard_status`` (str — ``"guarded"``, ``"weak"``, ``"unbound"``, or ``""``)
+      - ``guard_message`` (str)
+      - ``guard_name`` (str — dominating callee guard name if any)
     """
     if not is_typescript_extra_available():
         return []
 
-    from tree_sitter import Language, Parser, Query, QueryCursor
+    from tree_sitter import Language, Parser
     import tree_sitter_typescript as tsts
 
     filepath = Path(filepath)
@@ -2025,16 +2410,20 @@ def discover_all_ts_sinks(filepath: str | Path) -> list[dict]:
     parser = Parser(lang)
     tree = parser.parse(source_bytes)
 
+    effective_guards = list(guard_patterns) if guard_patterns else []
+    for g in TS_GUARD_PATTERNS:
+        if g not in effective_guards:
+            effective_guards.append(g)
+
     calls = _extract_calls(tree, lang)
 
-    # Build a map from (call_name, line, col) → call_expression node for
-    # call_text extraction. We re-walk the tree to find call_expression
-    # nodes; cheaper than re-querying per match.
+    # Build a map from (call_name, line, col) → call_expression/new_expression node
+    # for call_text and guard binding extraction.
     call_nodes_by_pos: dict[tuple[str, int, int], object] = {}
     for node in _ts_walk(tree.root_node):
-        if node.type != "call_expression":
+        if node.type not in ("call_expression", "new_expression"):
             continue
-        func = node.child_by_field_name("function")
+        func = node.child_by_field_name("function") or node.child_by_field_name("constructor")
         if func is None:
             continue
         call_name = _ts_node_text(func, source_bytes)
@@ -2042,7 +2431,7 @@ def discover_all_ts_sinks(filepath: str | Path) -> list[dict]:
             continue
         call_nodes_by_pos[(call_name, node.start_point[0] + 1, node.start_point[1])] = node
 
-    # Re-resolve imports for bare-only pattern matching (exec/spawn
+    # Re-resolve imports for bare-only pattern matching (exec/spawn/execFile
     # from child_process). The bare_only logic in analyze_typescript_file
     # checks child_process_bindings; we replicate the same here.
     child_process_bindings = _resolve_child_process_imports(tree.root_node, source_bytes)
@@ -2055,7 +2444,7 @@ def discover_all_ts_sinks(filepath: str | Path) -> list[dict]:
         is_member_expr = False
         actual_receiver = ""
         if call_node is not None:
-            func_node_at_pos = call_node.child_by_field_name("function")
+            func_node_at_pos = call_node.child_by_field_name("function") or call_node.child_by_field_name("constructor")
             if func_node_at_pos is not None and func_node_at_pos.type == "member_expression":
                 is_member_expr = True
                 obj = func_node_at_pos.child_by_field_name("object")
@@ -2076,7 +2465,7 @@ def discover_all_ts_sinks(filepath: str | Path) -> list[dict]:
                         if actual_receiver in global_receivers:
                             matched = True
                             break
-                        if actual_receiver in child_process_bindings and pattern in ("exec", "spawn"):
+                        if actual_receiver in child_process_bindings and pattern in ("exec", "spawn", "execFile"):
                             matched = True
                             break
                         continue
@@ -2086,7 +2475,7 @@ def discover_all_ts_sinks(filepath: str | Path) -> list[dict]:
                             if actual_receiver in global_receivers:
                                 matched = True
                                 break
-                            if actual_receiver in child_process_bindings and pattern in ("exec", "spawn"):
+                            if actual_receiver in child_process_bindings and pattern in ("exec", "spawn", "execFile"):
                                 matched = True
                                 break
                             if "." in call_name and call_name.startswith(tuple(global_receivers)):
@@ -2106,6 +2495,29 @@ def discover_all_ts_sinks(filepath: str | Path) -> list[dict]:
                 call_text = ""
                 if call_node is not None:
                     call_text = _ts_node_text(call_node, source_bytes)
+                guard_status = ""
+                guard_message = ""
+                guard_name = ""
+                enclosing_func = _find_enclosing_ts_function(tree, line)
+                if (
+                    rule["id"].startswith("DATA-DELETE")
+                    and enclosing_func is not None
+                    and call_node is not None
+                    and _ts_deletes_own_temp(call_node, enclosing_func, source_bytes)
+                ):
+                    break  # removes a temp file this same function created: no sink
+                if enclosing_func is not None and call_node is not None:
+                    guard_status, guard_message = _check_ts_guard(
+                        enclosing_func,
+                        call_node,
+                        tree.root_node,
+                        source_bytes,
+                        effective_guards,
+                    )
+                    if guard_status:
+                        guard_name = _find_dominating_ts_guard_name(
+                            enclosing_func, call_node, source_bytes, effective_guards
+                        )
                 results.append({
                     "file": str(filepath),
                     "line": line,
@@ -2115,6 +2527,9 @@ def discover_all_ts_sinks(filepath: str | Path) -> list[dict]:
                     "severity": rule["severity"],
                     "description": rule["description"],
                     "call_text": call_text,
+                    "guard_status": guard_status,
+                    "guard_message": guard_message,
+                    "guard_name": guard_name,
                 })
                 break  # one finding per call
     return results

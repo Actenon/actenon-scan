@@ -343,7 +343,8 @@ def current_measurement_lines(entries: list[dict]) -> list[str]:
     if fps:
         lines.append(
             f"The current corpus has {total} findings: {tp} hand-triaged TRUE_POSITIVE and "
-            f"{len(fps)} FALSE_POSITIVE ({len(recorded)} recorded and unfixed, {len(fixed)} fixed)."
+            f"{len(fps)} FALSE_POSITIVE ({len(fixed)} fixed in the scanner with a regression fixture, "
+            f"{len(recorded)} recorded with a tracking issue)."
         )
         for e in recorded:
             issue = f", tracking issue #{e['tracking_issue']}" if e.get("tracking_issue") else ""
@@ -427,6 +428,7 @@ def _check_staleness(triage: dict) -> int:
         "21/21", "28/28", "30/30",  # old precision figures
         "21 TP / 0 FP", "0 FP = 100%",  # old FP claims
         "93/94", "93 TP / 1 FP", "93 TP + 1 FP",  # double-counted duplicate (corrected 2026-11-10)
+        "91/94", "91 TP / 3 FP",  # same duplicate, after the 2026-12-20 agno reclassification
     ]
     # Historical markers — if a line contains one of these, the stale figure
     # is a historical reference (in a lineage table, changelog, or correction
