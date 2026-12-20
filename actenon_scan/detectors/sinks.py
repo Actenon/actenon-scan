@@ -82,6 +82,12 @@ def detect_sinks(
                     import_aliases=import_aliases,
                     origin_cache=origin_cache,
                 ):
+                    # Removing a temp file this same function created (e.g.
+                    # `with tempfile.NamedTemporaryFile(...) as t: p = t.name`
+                    # ... `os.unlink(p)`) leaves no net change: not a
+                    # consequential deletion, so no finding for this call.
+                    if rule.category == "data_destruction" and _deletes_own_temp_file(node, parent_map):
+                        break
                     severity = rule.severity
                     # Check for escalation: if the rule has an escalate_when
                     # block and the condition matches, upgrade severity.
@@ -262,6 +268,105 @@ def _check_escalate(
                     return True
 
     return False
+
+
+# tempfile functions that create a new, uniquely named file or directory.
+# gettempdir() is deliberately absent: joining it with another value can name
+# any existing file in the temp directory.
+_TEMPFILE_CREATORS = frozenset({
+    "mkstemp", "mkdtemp", "mktemp", "NamedTemporaryFile", "TemporaryFile",
+    "SpooledTemporaryFile", "TemporaryDirectory",
+})
+
+
+def _is_tempfile_call(node: ast.AST) -> bool:
+    """`tempfile.<creator>(...)`, or `tempfile.<creator>(...)[i]` (mkstemp's path)."""
+    if isinstance(node, ast.Subscript):
+        node = node.value
+    return (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr in _TEMPFILE_CREATORS
+        and isinstance(node.func.value, ast.Name)
+        and node.func.value.id == "tempfile"
+    )
+
+
+def _deletes_own_temp_file(call: ast.Call, parent_map: dict[int, ast.AST]) -> bool:
+    """Whether a deletion's target is a temp file the enclosing function created.
+
+    The target is the first argument, or the receiver for `Path(x).unlink()`
+    style calls. It qualifies only when it is a local name whose every binding
+    in the function is a tempfile creator (directly, unpacked from mkstemp, or
+    the `.name` of a temp-file object bound in the same function). Parameters
+    and any other binding disqualify it.
+    """
+    func = _find_enclosing_function_with_parents(call, parent_map)
+    if func is None:
+        return False
+    target: ast.AST | None = call.args[0] if call.args else None
+    if target is None and isinstance(call.func, ast.Attribute):
+        recv = call.func.value
+        if isinstance(recv, ast.Call) and recv.args:  # Path(x).unlink()
+            target = recv.args[0]
+        else:
+            target = recv
+    if not isinstance(target, ast.Name):
+        return False
+    a = func.args
+    params = {x.arg for x in (*a.posonlyargs, *a.args, *a.kwonlyargs)}
+    if target.id in params:
+        return False
+
+    temp_objects: set[str] = set()  # names bound to a temp-file object
+    temp_paths: dict[str, bool] = {}  # name -> every binding so far is a temp path
+
+    def bind(name: str, is_temp_path: bool) -> None:
+        temp_paths[name] = temp_paths.get(name, True) and is_temp_path
+
+    nodes = list(_function_body_nodes(func))
+    for n in nodes:  # temp-file objects first: `with tempfile.X() as t`, `t = tempfile.X()`
+        if isinstance(n, (ast.With, ast.AsyncWith)):
+            for item in n.items:
+                if isinstance(item.optional_vars, ast.Name) and _is_tempfile_call(item.context_expr):
+                    temp_objects.add(item.optional_vars.id)
+        elif isinstance(n, ast.Assign) and _is_tempfile_call(n.value):
+            for t in n.targets:
+                if isinstance(t, ast.Name):
+                    temp_objects.add(t.id)
+    for n in nodes:
+        if isinstance(n, ast.Assign):
+            v = n.value
+            is_temp = _is_tempfile_call(v) or (
+                isinstance(v, ast.Attribute) and v.attr == "name"
+                and isinstance(v.value, ast.Name) and v.value.id in temp_objects
+            )
+            for t in n.targets:
+                if isinstance(t, ast.Tuple) and isinstance(v, ast.Call) and _is_tempfile_call(v):
+                    # fd, path = tempfile.mkstemp(): the last element is the path
+                    names = _target_names(t)
+                    for nm in names[:-1]:
+                        bind(nm, False)
+                    if names:
+                        bind(names[-1], True)
+                else:
+                    for nm in _target_names(t):
+                        bind(nm, is_temp)
+        elif isinstance(n, (ast.AnnAssign, ast.AugAssign, ast.NamedExpr, ast.For, ast.AsyncFor)):
+            for nm in _target_names(n.target):
+                bind(nm, False)
+        elif isinstance(n, (ast.With, ast.AsyncWith)):
+            for item in n.items:
+                if item.optional_vars is not None:
+                    is_temp_dir = (
+                        isinstance(item.context_expr, ast.Call)
+                        and isinstance(item.context_expr.func, ast.Attribute)
+                        and item.context_expr.func.attr == "TemporaryDirectory"
+                        and _is_tempfile_call(item.context_expr)
+                    )
+                    for nm in _target_names(item.optional_vars):
+                        bind(nm, is_temp_dir)
+    return temp_paths.get(target.id, False)
 
 
 # Calls whose result carries no caller-chosen text: a digest is a fixed

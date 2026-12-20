@@ -595,6 +595,16 @@ def analyze_typescript_file(
                     tree, lang, source, line, col, declared_tool_names, registration_ctx
                 ):
                     break  # not reachable — exit for-pattern loop
+                # Removing a temp file this same function created (a
+                # `${path}.${randomBytes(..)}.tmp` name, or an fs.mkdtemp
+                # directory) leaves no net change: not a consequential
+                # deletion, so no finding for this call.
+                if rule["id"].startswith("DATA-DELETE"):
+                    del_call = _find_call_at_line(tree, line, source_bytes, call_name)
+                    del_scope = _find_enclosing_ts_function(tree, line)
+                    if del_call is not None and del_scope is not None and \
+                            _ts_deletes_own_temp(del_call, del_scope, source_bytes):
+                        break
                 # Work Order 1.5: soundness guard check (ported from go.py).
                 # Replaces the lexical _is_guarded heuristic.
                 guard_status = ""
@@ -1057,6 +1067,53 @@ def _ts_eval_input_is_arithmetic_only(eval_call, scope, source_bytes: bytes) -> 
             if left is not None and _ts_node_text(left, source_bytes) == name:
                 return False
     return len(values) == 1 and _ts_is_arithmetic_filter_call(values[0], source_bytes)
+
+
+_TS_RANDOM_NAME_CALLS = frozenset({"randomBytes", "randomUUID"})
+_TS_MKDTEMP_CALLS = frozenset({"mkdtemp", "mkdtempSync"})
+
+
+def _ts_is_own_temp_value(value, source_bytes: bytes) -> bool:
+    """A freshly named temp path: `${...}.${randomBytes(..)...}.tmp` or (await) mkdtemp(...)."""
+    if value is None:
+        return False
+    if value.type == "await_expression" and value.named_children:
+        value = value.named_children[0]
+    if value.type == "call_expression":
+        return _ts_callee_last_segment(value, source_bytes) in _TS_MKDTEMP_CALLS
+    if value.type == "template_string":
+        text = _ts_node_text(value, source_bytes)
+        if not text.endswith('.tmp`'):
+            return False
+        return any(
+            n.type == "call_expression" and _ts_callee_last_segment(n, source_bytes) in _TS_RANDOM_NAME_CALLS
+            for n in _ts_walk(value)
+        )
+    return False
+
+
+def _ts_deletes_own_temp(del_call, scope, source_bytes: bytes) -> bool:
+    """Whether a deletion's first argument is a temp path declared once in ``scope``."""
+    args = del_call.child_by_field_name("arguments")
+    named = [c for c in args.named_children if c.type != "comment"] if args is not None else []
+    if not named or named[0].type != "identifier":
+        return False
+    name = _ts_node_text(named[0], source_bytes)
+    values = []
+    for n in _ts_walk(scope):
+        if n.type == "variable_declarator":
+            nm = n.child_by_field_name("name")
+            if nm is not None and _ts_node_text(nm, source_bytes) == name:
+                values.append(n.child_by_field_name("value"))
+        elif n.type in ("assignment_expression", "augmented_assignment_expression"):
+            left = n.child_by_field_name("left")
+            if left is not None and _ts_node_text(left, source_bytes) == name:
+                return False
+        elif n.type in ("required_parameter", "optional_parameter"):
+            pat = n.child_by_field_name("pattern")
+            if pat is not None and _ts_node_text(pat, source_bytes) == name:
+                return False
+    return len(values) == 1 and _ts_is_own_temp_value(values[0], source_bytes)
 
 
 def _is_inline_handler(node, source_lines: list[str]) -> bool:
@@ -2442,6 +2499,13 @@ def discover_all_ts_sinks(
                 guard_message = ""
                 guard_name = ""
                 enclosing_func = _find_enclosing_ts_function(tree, line)
+                if (
+                    rule["id"].startswith("DATA-DELETE")
+                    and enclosing_func is not None
+                    and call_node is not None
+                    and _ts_deletes_own_temp(call_node, enclosing_func, source_bytes)
+                ):
+                    break  # removes a temp file this same function created: no sink
                 if enclosing_func is not None and call_node is not None:
                     guard_status, guard_message = _check_ts_guard(
                         enclosing_func,

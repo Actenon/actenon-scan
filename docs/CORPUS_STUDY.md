@@ -35,8 +35,8 @@ in the analysed path.* It does **not** mean the finding is a vulnerability.
 ## Findings
 
 - **Total findings:** 94
-- **True positives (hand-triaged):** 93
-- **False positives:** 1
+- **True positives (hand-triaged):** 91
+- **False positives:** 3
 
 ### By consequence category
 
@@ -117,15 +117,16 @@ were identified and fixed:
    was not in the sink vocabulary. Fixed by adding it to the DATA-DELETE-OBJ
    rule's qualified patterns.
 
-### Current measurement: 93/94 (99% precision)
+### Current measurement: 91/94 (97% precision)
 
-After fixes, the current corpus has 93 findings,
-all hand-triaged as TRUE_POSITIVE. Zero false positives. This is the number
-that gates CI — `check_corpus_triage.py` fails if any FALSE_POSITIVE is
-present or any finding is untriaged.
+The triage holds 94 findings: 91 hand-triaged TRUE_POSITIVE and 3
+FALSE_POSITIVE (2 fixed in the scanner with a regression fixture,
+1 recorded with a tracking issue). This is the number that gates CI:
+`check_corpus_triage.py` fails on any untriaged finding, any false positive
+without a status, and any finding in a control repository.
 
-The corpus grew from 18 to 25 repos (7 more added). The false-positive
-count stayed at zero because each new finding was hand-triaged before merge.
+The corpus grew from 18 to 25 repos (7 more added). Each new finding is
+hand-triaged before merge.
 
 ### Self-correction: 2 agno findings reclassified (30 → 28)
 
