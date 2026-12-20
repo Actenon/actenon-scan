@@ -34,46 +34,47 @@ in the analysed path.* It does **not** mean the finding is a vulnerability.
 
 ## Findings
 
-- **Total findings:** 94
-- **True positives (hand-triaged):** 91
-- **False positives:** 3
+- **Total findings:** 141
+- **True positives (hand-triaged):** 134
+- **False positives:** 7
 
 ### By consequence category
 
 | Category | Count |
 |---|---|
-| unknown | 94 |
+| unknown | 141 |
 
 ### By rule
 
 | Rule | Count |
 |---|---|
-| NET-EGRESS | 27 |
-| FILE-OPEN-WRITE | 14 |
+| NET-EGRESS | 50 |
+| FILE-OPEN-WRITE | 16 |
 | EXEC-CODE | 14 |
-| DATA-DELETE-SQL | 12 |
+| DATA-DELETE-SQL | 13 |
+| FILE-WRITE | 10 |
+| COMMUNICATION-SEND | 9 |
 | EXEC-CONTAINER | 8 |
-| BROWSER-ACTION | 5 |
-| EXEC-SHELL | 4 |
-| COMMUNICATION-SEND | 3 |
+| BROWSER-ACTION | 7 |
+| EXEC-SHELL | 5 |
+| DATA-DELETE-OS | 3 |
 | NET-EGRESS-GO | 2 |
-| FILE-WRITE | 2 |
-| DATA-DELETE-OS | 2 |
-| DATABASE-MUTATE | 1 |
+| DATABASE-MUTATE | 2 |
+| DATA-DELETE-FILE | 2 |
 
 ### By repository
 
 | Repository | Findings |
 |---|---|
-| agno-agi/agno | 46 |
-| crewAIInc/crewAI | 20 |
+| agno-agi/agno | 78 |
+| crewAIInc/crewAI | 24 |
 | TransformerOptimus/SuperAGI | 11 |
+| modelcontextprotocol/servers | 10 |
 | FoundationAgents/MetaGPT | 8 |
-| modelcontextprotocol/python-sdk | 3 |
+| modelcontextprotocol/python-sdk | 5 |
 | browser-use/browser-use | 2 |
 | github/github-mcp-server | 2 |
 | langchain-ai/langchain | 1 |
-| modelcontextprotocol/servers | 1 |
 
 ## The false-positive rate
 
@@ -117,13 +118,14 @@ were identified and fixed:
    was not in the sink vocabulary. Fixed by adding it to the DATA-DELETE-OBJ
    rule's qualified patterns.
 
-### Current measurement: 91/94 (97% precision)
+### Current measurement: 134/141 (95% precision)
 
-The triage holds 94 findings: 91 hand-triaged TRUE_POSITIVE and 3
-FALSE_POSITIVE (2 fixed in the scanner with a regression fixture,
+The triage holds 141 findings: 134 hand-triaged TRUE_POSITIVE and 7
+FALSE_POSITIVE (6 fixed in the scanner with a regression fixture,
 1 recorded with a tracking issue). This is the number that gates CI:
-`check_corpus_triage.py` fails on any untriaged finding, any false positive
-without a status, and any finding in a control repository.
+`check_corpus_triage.py` fails on any untriaged finding, any triaged true
+positive the scanner no longer reports, any false positive without a status,
+and any finding in a control repository.
 
 The corpus grew from 18 to 25 repos (7 more added). Each new finding is
 hand-triaged before merge.
@@ -219,7 +221,7 @@ python scripts/generate_corpus_study.py --check
 ## Scanner version
 
 - **Measured with:** actenon-scan 1.6.0
-- **Measurement date:** 2026-09-21
+- **Measurement date:** 2026-12-20
 
 The corpus is a measurement taken with a specific scanner version. When
 the scanner's analysis changes materially, the corpus must be re-measured.
