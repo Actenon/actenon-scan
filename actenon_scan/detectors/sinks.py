@@ -82,6 +82,12 @@ def detect_sinks(
                     import_aliases=import_aliases,
                     origin_cache=origin_cache,
                 ):
+                    # Removing a temp file this same function created (e.g.
+                    # `with tempfile.NamedTemporaryFile(...) as t: p = t.name`
+                    # ... `os.unlink(p)`) leaves no net change: not a
+                    # consequential deletion, so no finding for this call.
+                    if rule.category == "data_destruction" and _deletes_own_temp_file(node, parent_map):
+                        break
                     severity = rule.severity
                     # Check for escalation: if the rule has an escalate_when
                     # block and the condition matches, upgrade severity.
@@ -107,6 +113,7 @@ def detect_sinks(
                 if mt in ("sql_execute_pattern", "sql_fstring_pattern"):
                     if _is_sql_execute_call(
                         node, rule,
+                        parent_map=parent_map,
                         var_types=var_types,
                         self_attr_origins=self_attr_origins,
                         import_aliases=import_aliases,
@@ -127,10 +134,15 @@ def detect_sinks(
             for rule in sorted_rules:
                 if rule.match.get("type") == "open_write":
                     if _is_open_write_call(node):
+                        severity = rule.severity
+                        if rule.escalate_when:
+                            enclosing_func = _find_enclosing_function_with_parents(node, parent_map)
+                            if _check_escalate(node, rule.escalate_when, enclosing_func):
+                                severity = rule.escalate_when.get("severity", "high")
                         findings.append(SinkFinding(
                             rule_id=rule.id,
                             category=rule.category,
-                            severity=rule.severity,
+                            severity=severity,
                             description=rule.description,
                             line=node.lineno,
                             col=node.col_offset,
@@ -195,11 +207,33 @@ def _check_escalate(
     Currently supports:
       - type="arg_is_tainted": checks if the argument at the specified
         position or keyword derives from a parameter of the enclosing function.
+      - type="derives_from_param": the same question, but following the value
+        through the function: local assignments, loop targets, `with ... as`,
+        and calls that take a tainted argument. ``receiver: true`` also checks
+        the call's receiver (``Path(p).unlink()``); ``any_arg: true`` checks
+        every argument. Hash digests (``.hexdigest()``, ``.digest()``) and
+        ``len``/``int``/``float``/``bool`` end the flow.
     """
     if enclosing_func is None:
         return False
 
     esc_type = escalate.get("type", "")
+    if esc_type == "derives_from_param":
+        tainted = _param_derived_names(enclosing_func)
+        if not tainted:
+            return False
+        candidates: list[ast.expr] = []
+        if escalate.get("receiver") and isinstance(node.func, ast.Attribute):
+            candidates.append(node.func.value)
+        if escalate.get("any_arg"):
+            candidates.extend(node.args)
+            candidates.extend(kw.value for kw in node.keywords)
+        else:
+            positions = escalate.get("arg_positions", [])
+            candidates.extend(node.args[i] for i in positions if i < len(node.args))
+            keywords = set(escalate.get("arg_keywords", []))
+            candidates.extend(kw.value for kw in node.keywords if kw.arg in keywords)
+        return any(_derives(c, tainted) for c in candidates)
     if esc_type == "arg_is_tainted":
         arg_positions = escalate.get("arg_positions", [])
         arg_keywords = escalate.get("arg_keywords", [])
@@ -216,6 +250,10 @@ def _check_escalate(
             param_names.add(enclosing_func.args.vararg.arg)
         if enclosing_func.args.kwarg:
             param_names.add(enclosing_func.args.kwarg.arg)
+        # The method receiver is not caller input. Counting it made every
+        # `self.<attr>` argument tainted (`requests.post(self.search_url, ...)`
+        # escalated to HIGH), which _is_tainted's contract says it is not.
+        param_names -= {"self", "cls"}
 
         # Check positional args
         for pos in arg_positions:
@@ -230,6 +268,197 @@ def _check_escalate(
                     return True
 
     return False
+
+
+# tempfile functions that create a new, uniquely named file or directory.
+# gettempdir() is deliberately absent: joining it with another value can name
+# any existing file in the temp directory.
+_TEMPFILE_CREATORS = frozenset({
+    "mkstemp", "mkdtemp", "mktemp", "NamedTemporaryFile", "TemporaryFile",
+    "SpooledTemporaryFile", "TemporaryDirectory",
+})
+
+
+def _is_tempfile_call(node: ast.AST) -> bool:
+    """`tempfile.<creator>(...)`, or `tempfile.<creator>(...)[i]` (mkstemp's path)."""
+    if isinstance(node, ast.Subscript):
+        node = node.value
+    return (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr in _TEMPFILE_CREATORS
+        and isinstance(node.func.value, ast.Name)
+        and node.func.value.id == "tempfile"
+    )
+
+
+def _deletes_own_temp_file(call: ast.Call, parent_map: dict[int, ast.AST]) -> bool:
+    """Whether a deletion's target is a temp file the enclosing function created.
+
+    The target is the first argument, or the receiver for `Path(x).unlink()`
+    style calls. It qualifies only when it is a local name whose every binding
+    in the function is a tempfile creator (directly, unpacked from mkstemp, or
+    the `.name` of a temp-file object bound in the same function). Parameters
+    and any other binding disqualify it.
+    """
+    func = _find_enclosing_function_with_parents(call, parent_map)
+    if func is None:
+        return False
+    target: ast.AST | None = call.args[0] if call.args else None
+    if target is None and isinstance(call.func, ast.Attribute):
+        recv = call.func.value
+        if isinstance(recv, ast.Call) and recv.args:  # Path(x).unlink()
+            target = recv.args[0]
+        else:
+            target = recv
+    if not isinstance(target, ast.Name):
+        return False
+    a = func.args
+    params = {x.arg for x in (*a.posonlyargs, *a.args, *a.kwonlyargs)}
+    if target.id in params:
+        return False
+
+    temp_objects: set[str] = set()  # names bound to a temp-file object
+    temp_paths: dict[str, bool] = {}  # name -> every binding so far is a temp path
+
+    def bind(name: str, is_temp_path: bool) -> None:
+        temp_paths[name] = temp_paths.get(name, True) and is_temp_path
+
+    nodes = list(_function_body_nodes(func))
+    for n in nodes:  # temp-file objects first: `with tempfile.X() as t`, `t = tempfile.X()`
+        if isinstance(n, (ast.With, ast.AsyncWith)):
+            for item in n.items:
+                if isinstance(item.optional_vars, ast.Name) and _is_tempfile_call(item.context_expr):
+                    temp_objects.add(item.optional_vars.id)
+        elif isinstance(n, ast.Assign) and _is_tempfile_call(n.value):
+            for t in n.targets:
+                if isinstance(t, ast.Name):
+                    temp_objects.add(t.id)
+    for n in nodes:
+        if isinstance(n, ast.Assign):
+            v = n.value
+            is_temp = _is_tempfile_call(v) or (
+                isinstance(v, ast.Attribute) and v.attr == "name"
+                and isinstance(v.value, ast.Name) and v.value.id in temp_objects
+            )
+            for t in n.targets:
+                if isinstance(t, ast.Tuple) and isinstance(v, ast.Call) and _is_tempfile_call(v):
+                    # fd, path = tempfile.mkstemp(): the last element is the path
+                    names = _target_names(t)
+                    for nm in names[:-1]:
+                        bind(nm, False)
+                    if names:
+                        bind(names[-1], True)
+                else:
+                    for nm in _target_names(t):
+                        bind(nm, is_temp)
+        elif isinstance(n, (ast.AnnAssign, ast.AugAssign, ast.NamedExpr, ast.For, ast.AsyncFor)):
+            for nm in _target_names(n.target):
+                bind(nm, False)
+        elif isinstance(n, (ast.With, ast.AsyncWith)):
+            for item in n.items:
+                if item.optional_vars is not None:
+                    is_temp_dir = (
+                        isinstance(item.context_expr, ast.Call)
+                        and isinstance(item.context_expr.func, ast.Attribute)
+                        and item.context_expr.func.attr == "TemporaryDirectory"
+                        and _is_tempfile_call(item.context_expr)
+                    )
+                    for nm in _target_names(item.optional_vars):
+                        bind(nm, is_temp_dir)
+    return temp_paths.get(target.id, False)
+
+
+# Calls whose result carries no caller-chosen text: a digest is a fixed
+# alphabet, and a number or a length cannot name a path or a command.
+_FLOW_SANITISING_METHODS = frozenset({"hexdigest", "digest"})
+_FLOW_SANITISING_FUNCS = frozenset({"len", "int", "float", "bool"})
+
+
+def _derives(node: ast.AST, tainted: set[str]) -> bool:
+    """Whether an expression's value can carry a name in ``tainted``."""
+    if isinstance(node, ast.Name):
+        return node.id in tainted
+    if isinstance(node, ast.Constant):
+        return False
+    if isinstance(node, ast.Lambda):
+        return False
+    if isinstance(node, ast.Attribute):
+        # self.attr and module.attr are not followed (as in _is_tainted);
+        # param.attr is.
+        root = node.value
+        while isinstance(root, ast.Attribute):
+            root = root.value
+        return isinstance(root, ast.Name) and root.id in tainted
+    if isinstance(node, ast.Call):
+        func = node.func
+        if isinstance(func, ast.Attribute) and func.attr in _FLOW_SANITISING_METHODS:
+            return False
+        if isinstance(func, ast.Name) and func.id in _FLOW_SANITISING_FUNCS:
+            return False
+        if isinstance(func, ast.Attribute) and _derives(func.value, tainted):
+            return True
+        return any(_derives(a, tainted) for a in node.args) or any(
+            _derives(kw.value, tainted) for kw in node.keywords
+        )
+    return any(_derives(child, tainted) for child in ast.iter_child_nodes(node))
+
+
+def _target_names(target: ast.AST) -> list[str]:
+    if isinstance(target, ast.Name):
+        return [target.id]
+    if isinstance(target, (ast.Tuple, ast.List)):
+        return [n for elt in target.elts for n in _target_names(elt)]
+    if isinstance(target, ast.Starred):
+        return _target_names(target.value)
+    return []
+
+
+def _function_body_nodes(func: ast.FunctionDef | ast.AsyncFunctionDef):
+    """Nodes of a function body, not descending into nested defs or classes."""
+    stack = list(func.body)
+    while stack:
+        node = stack.pop()
+        yield node
+        for child in ast.iter_child_nodes(node):
+            if not isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+                stack.append(child)
+
+
+def _param_derived_names(func: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:
+    """Local names whose value derives from a parameter of ``func`` (``self``/``cls`` excluded)."""
+    a = func.args
+    tainted = {x.arg for x in (*a.posonlyargs, *a.args, *a.kwonlyargs)} - {"self", "cls"}
+    if a.vararg:
+        tainted.add(a.vararg.arg)
+    if a.kwarg:
+        tainted.add(a.kwarg.arg)
+    if not tainted:
+        return tainted
+    flows: list[tuple[list[str], ast.AST]] = []
+    for node in _function_body_nodes(func):
+        if isinstance(node, ast.Assign):
+            names = [n for t in node.targets for n in _target_names(t)]
+            flows.append((names, node.value))
+        elif isinstance(node, (ast.AnnAssign, ast.AugAssign)) and node.value is not None:
+            flows.append((_target_names(node.target), node.value))
+        elif isinstance(node, ast.NamedExpr):
+            flows.append((_target_names(node.target), node.value))
+        elif isinstance(node, (ast.For, ast.AsyncFor)):
+            flows.append((_target_names(node.target), node.iter))
+        elif isinstance(node, (ast.With, ast.AsyncWith)):
+            for item in node.items:
+                if item.optional_vars is not None:
+                    flows.append((_target_names(item.optional_vars), item.context_expr))
+    changed = True
+    while changed:
+        changed = False
+        for names, value in flows:
+            new = [n for n in names if n not in tainted]
+            if new and _derives(value, tainted):
+                tainted.update(new)
+                changed = True
+    return tainted
 
 
 def _is_tainted(node: ast.expr, param_names: set[str]) -> bool:
@@ -1031,6 +1260,7 @@ def _is_sql_execute_call(
     self_attr_origins: dict[str, str] | None = None,
     import_aliases: dict[str, str] | None = None,
     origin_cache: dict[int, ReceiverOrigin | None] | None = None,
+    parent_map: dict[int, ast.AST] | None = None,
 ) -> bool:
     """Check if this is a cursor.execute() or cursor.executemany() call.
 
@@ -1098,10 +1328,72 @@ def _is_sql_execute_call(
         # Literal SELECT-only — not reported
         return False
 
-    # Non-literal SQL (variable, f-string, concatenation) — this is the
-    # CALLER-CONTROLLED case. It is strictly more dangerous than a literal
-    # because the agent controls the SQL. Always report.
+    # A local variable whose every assignment in this function is a string
+    # (literal, f-string or concatenation) is read like a literal when none
+    # of its interpolated parts derives from a parameter: reported when any
+    # assignment matches a destructive pattern, not reported when all are
+    # read-only. `schema_query = """SELECT ... WHERE x = %s"""` then
+    # `cursor.execute(schema_query, (a, b))` is a query, not a deletion.
+    # A parameter interpolated into the string keeps it caller-controlled
+    # (`f"SELECT * FROM {table}"`): drivers such as psycopg2 run stacked
+    # statements, so `table` can carry a DROP.
+    if isinstance(first_arg, ast.Name) and parent_map is not None:
+        values = _local_string_assignments(first_arg, node, parent_map)
+        if values:
+            func = _find_enclosing_function_with_parents(node, parent_map)
+            derived = _param_derived_names(func) if func is not None else set()
+            if not any(_derives(v, derived) for v in values):
+                texts = [_extract_string_from_node(v) or "" for v in values]
+                return any(re.search(p, t, re.IGNORECASE) for t in texts for p in patterns)
+
+    # Non-literal SQL (a parameter, an attribute, a call result, or a local
+    # with a non-string assignment) — this is the CALLER-CONTROLLED case. It
+    # is strictly more dangerous than a literal because the agent controls
+    # the SQL. Always report.
     return True
+
+
+def _local_string_assignments(
+    name: ast.Name, call: ast.Call, parent_map: dict[int, ast.AST]
+) -> list[ast.expr] | None:
+    """The string expressions assigned to ``name`` in the function enclosing ``call``.
+
+    Returns None (unresolved) unless the name is a local of that function and
+    every assignment to it is a single-target ``name = <string expression>``.
+    Any other binding (a parameter, augmented assignment, tuple unpacking,
+    loop target, ``with ... as``, walrus) leaves it unresolved.
+    """
+    func = _find_enclosing_function_with_parents(call, parent_map)
+    if func is None:
+        return None
+    a = func.args
+    params = {x.arg for x in (*a.posonlyargs, *a.args, *a.kwonlyargs)}
+    if a.vararg:
+        params.add(a.vararg.arg)
+    if a.kwarg:
+        params.add(a.kwarg.arg)
+    if name.id in params:
+        return None
+    values: list[ast.expr] = []
+    for n in _function_body_nodes(func):
+        if isinstance(n, ast.Assign):
+            if any(name.id in _target_names(t) for t in n.targets):
+                if len(n.targets) != 1 or not isinstance(n.targets[0], ast.Name):
+                    return None
+                if _extract_string_from_node(n.value) is None:
+                    return None
+                values.append(n.value)
+        elif isinstance(n, (ast.AnnAssign, ast.AugAssign, ast.NamedExpr)):
+            if name.id in _target_names(n.target):
+                return None
+        elif isinstance(n, (ast.For, ast.AsyncFor)):
+            if name.id in _target_names(n.target):
+                return None
+        elif isinstance(n, (ast.With, ast.AsyncWith)):
+            for item in n.items:
+                if item.optional_vars is not None and name.id in _target_names(item.optional_vars):
+                    return None
+    return values or None
 
 
 # Names that indicate a database receiver (heuristic fallback only).
