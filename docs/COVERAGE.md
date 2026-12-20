@@ -414,6 +414,28 @@ only will produce a red test, not a quiet gap.
 
 ---
 
+## Severity of exec and file sinks (Python)
+
+EXEC-SHELL, EXEC-CODE, FILE-WRITE, FILE-OPEN-WRITE, DATA-DELETE-OS and
+DATA-DELETE-FILE are MEDIUM by default and HIGH when the command, code or path
+argument (or, for `Path` methods, the receiver) derives from a parameter of
+the enclosing function (`escalate_when` type `derives_from_param`). The check
+follows the value through local assignments, `for` targets, `with ... as` and
+calls that take a tainted argument; a hash digest (`.hexdigest()`,
+`.digest()`) or `len`/`int`/`float`/`bool` ends the flow. `self.<attr>` is
+not followed.
+
+This is the rule the repository-mutation section states below, applied to
+exec and file sinks. A constant command (`subprocess.run(["pbpaste"])`), a
+command read from configuration, or a write to a fixed or hash-named path is
+still reported, at MEDIUM. A value that only reaches a non-target argument
+(stdin data passed with `input=`, content written to a fixed path) does not
+escalate.
+
+Limits: the check is intra-procedural. A parameter that reaches the sink only
+through another function's return value is followed (calls propagate), but a
+value stored on `self` in one method and used in another is not.
+
 ## Reading the benchmark honestly
 
 The scores are not interchangeable, and only some of them are hard gates.

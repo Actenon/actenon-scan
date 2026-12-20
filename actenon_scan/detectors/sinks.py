@@ -127,10 +127,15 @@ def detect_sinks(
             for rule in sorted_rules:
                 if rule.match.get("type") == "open_write":
                     if _is_open_write_call(node):
+                        severity = rule.severity
+                        if rule.escalate_when:
+                            enclosing_func = _find_enclosing_function_with_parents(node, parent_map)
+                            if _check_escalate(node, rule.escalate_when, enclosing_func):
+                                severity = rule.escalate_when.get("severity", "high")
                         findings.append(SinkFinding(
                             rule_id=rule.id,
                             category=rule.category,
-                            severity=rule.severity,
+                            severity=severity,
                             description=rule.description,
                             line=node.lineno,
                             col=node.col_offset,
@@ -195,11 +200,33 @@ def _check_escalate(
     Currently supports:
       - type="arg_is_tainted": checks if the argument at the specified
         position or keyword derives from a parameter of the enclosing function.
+      - type="derives_from_param": the same question, but following the value
+        through the function: local assignments, loop targets, `with ... as`,
+        and calls that take a tainted argument. ``receiver: true`` also checks
+        the call's receiver (``Path(p).unlink()``); ``any_arg: true`` checks
+        every argument. Hash digests (``.hexdigest()``, ``.digest()``) and
+        ``len``/``int``/``float``/``bool`` end the flow.
     """
     if enclosing_func is None:
         return False
 
     esc_type = escalate.get("type", "")
+    if esc_type == "derives_from_param":
+        tainted = _param_derived_names(enclosing_func)
+        if not tainted:
+            return False
+        candidates: list[ast.expr] = []
+        if escalate.get("receiver") and isinstance(node.func, ast.Attribute):
+            candidates.append(node.func.value)
+        if escalate.get("any_arg"):
+            candidates.extend(node.args)
+            candidates.extend(kw.value for kw in node.keywords)
+        else:
+            positions = escalate.get("arg_positions", [])
+            candidates.extend(node.args[i] for i in positions if i < len(node.args))
+            keywords = set(escalate.get("arg_keywords", []))
+            candidates.extend(kw.value for kw in node.keywords if kw.arg in keywords)
+        return any(_derives(c, tainted) for c in candidates)
     if esc_type == "arg_is_tainted":
         arg_positions = escalate.get("arg_positions", [])
         arg_keywords = escalate.get("arg_keywords", [])
@@ -230,6 +257,98 @@ def _check_escalate(
                     return True
 
     return False
+
+
+# Calls whose result carries no caller-chosen text: a digest is a fixed
+# alphabet, and a number or a length cannot name a path or a command.
+_FLOW_SANITISING_METHODS = frozenset({"hexdigest", "digest"})
+_FLOW_SANITISING_FUNCS = frozenset({"len", "int", "float", "bool"})
+
+
+def _derives(node: ast.AST, tainted: set[str]) -> bool:
+    """Whether an expression's value can carry a name in ``tainted``."""
+    if isinstance(node, ast.Name):
+        return node.id in tainted
+    if isinstance(node, ast.Constant):
+        return False
+    if isinstance(node, ast.Lambda):
+        return False
+    if isinstance(node, ast.Attribute):
+        # self.attr and module.attr are not followed (as in _is_tainted);
+        # param.attr is.
+        root = node.value
+        while isinstance(root, ast.Attribute):
+            root = root.value
+        return isinstance(root, ast.Name) and root.id in tainted
+    if isinstance(node, ast.Call):
+        func = node.func
+        if isinstance(func, ast.Attribute) and func.attr in _FLOW_SANITISING_METHODS:
+            return False
+        if isinstance(func, ast.Name) and func.id in _FLOW_SANITISING_FUNCS:
+            return False
+        if isinstance(func, ast.Attribute) and _derives(func.value, tainted):
+            return True
+        return any(_derives(a, tainted) for a in node.args) or any(
+            _derives(kw.value, tainted) for kw in node.keywords
+        )
+    return any(_derives(child, tainted) for child in ast.iter_child_nodes(node))
+
+
+def _target_names(target: ast.AST) -> list[str]:
+    if isinstance(target, ast.Name):
+        return [target.id]
+    if isinstance(target, (ast.Tuple, ast.List)):
+        return [n for elt in target.elts for n in _target_names(elt)]
+    if isinstance(target, ast.Starred):
+        return _target_names(target.value)
+    return []
+
+
+def _function_body_nodes(func: ast.FunctionDef | ast.AsyncFunctionDef):
+    """Nodes of a function body, not descending into nested defs or classes."""
+    stack = list(func.body)
+    while stack:
+        node = stack.pop()
+        yield node
+        for child in ast.iter_child_nodes(node):
+            if not isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+                stack.append(child)
+
+
+def _param_derived_names(func: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:
+    """Local names whose value derives from a parameter of ``func`` (``self``/``cls`` excluded)."""
+    a = func.args
+    tainted = {x.arg for x in (*a.posonlyargs, *a.args, *a.kwonlyargs)} - {"self", "cls"}
+    if a.vararg:
+        tainted.add(a.vararg.arg)
+    if a.kwarg:
+        tainted.add(a.kwarg.arg)
+    if not tainted:
+        return tainted
+    flows: list[tuple[list[str], ast.AST]] = []
+    for node in _function_body_nodes(func):
+        if isinstance(node, ast.Assign):
+            names = [n for t in node.targets for n in _target_names(t)]
+            flows.append((names, node.value))
+        elif isinstance(node, (ast.AnnAssign, ast.AugAssign)) and node.value is not None:
+            flows.append((_target_names(node.target), node.value))
+        elif isinstance(node, ast.NamedExpr):
+            flows.append((_target_names(node.target), node.value))
+        elif isinstance(node, (ast.For, ast.AsyncFor)):
+            flows.append((_target_names(node.target), node.iter))
+        elif isinstance(node, (ast.With, ast.AsyncWith)):
+            for item in node.items:
+                if item.optional_vars is not None:
+                    flows.append((_target_names(item.optional_vars), item.context_expr))
+    changed = True
+    while changed:
+        changed = False
+        for names, value in flows:
+            new = [n for n in names if n not in tainted]
+            if new and _derives(value, tainted):
+                tainted.update(new)
+                changed = True
+    return tainted
 
 
 def _is_tainted(node: ast.expr, param_names: set[str]) -> bool:
