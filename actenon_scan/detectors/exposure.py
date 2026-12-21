@@ -20,7 +20,7 @@ import ast
 import re
 from pathlib import Path
 
-from actenon_scan.detectors.reachability import _find_enclosing_function
+from actenon_scan.detectors.reachability import _find_enclosing_function, tool_helper_calls
 
 # Signals that mean the sink's own function is the tool entry point.
 _TOOL_HANDLER_SIGNALS = frozenset({
@@ -55,6 +55,32 @@ def escalation_source_is_tool_handler(tree: ast.Module, line: int, reach) -> boo
         return True
     bases = {_terminal_name(b) for b in max(owners, key=lambda c: c.lineno).bases}
     return not (bases and bases <= _WORKFLOW_STEP_BASES)
+
+
+def helper_param_escalates(tree: ast.Module, call, escalate_when, tool_methods: list[str]) -> bool:
+    """Whether a helper's sink keeps its raised severity.
+
+    Only the helper parameters its tool method fills with a model-supplied
+    value count. ``self._run(command, ["/bin/bash"], ".sh")`` makes the first
+    parameter the model's; the other two are constants.
+    """
+    from actenon_scan.detectors.sinks import _check_escalate, _derives, _FlowEnv, _param_derived_names
+
+    if not isinstance(call, ast.Call) or not escalate_when:
+        return False
+    func = _find_enclosing_function(tree, call.lineno)
+    if func is None:
+        return False
+    env = _FlowEnv(tree)
+    params = [a.arg for a in (*func.args.posonlyargs, *func.args.args)][1:]
+    seeds: set[str] = set()
+    for entry, site in tool_helper_calls(tree, func, tool_methods):
+        derived = _param_derived_names(entry, env)
+        if any(isinstance(a, ast.Starred) for a in site.args) or any(k.arg is None for k in site.keywords):
+            return True  # which parameters are filled cannot be told
+        seeds |= {p for p, a in zip(params, site.args) if _derives(a, derived, env)}
+        seeds |= {k.arg for k in site.keywords if _derives(k.value, derived, env)}
+    return bool(seeds) and _check_escalate(call, escalate_when, func, env, seeds=seeds)
 
 
 def _dominating_statements(func: ast.AST, node: ast.AST, parent_map) -> list[ast.stmt]:

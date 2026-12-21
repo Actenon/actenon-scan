@@ -43,6 +43,7 @@ _CATEGORY_TO_LABEL: dict[str, str] = {
     "payments": "MONEY",
     "data_destruction": "DATA LOSS",
     "database_mutation": "DATABASE",
+    "database_read": "DATABASE",
     "code_execution": "EXECUTION",
     "shell_execution": "EXECUTION",
     "network_egress": "EGRESS",

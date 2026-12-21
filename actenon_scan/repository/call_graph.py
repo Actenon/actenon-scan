@@ -350,14 +350,19 @@ def _module_qname_of_caller(caller_qname: str) -> str:
 
 
 def _find_call(tree: ast.Module, line: int, col: int) -> ast.Call | None:
-    for node in ast.walk(tree):
-        if (
-            isinstance(node, ast.Call)
-            and getattr(node, "lineno", None) == line
-            and getattr(node, "col_offset", None) == col
-        ):
-            return node
-    return None
+    """The first call (in ast.walk order) starting at line/col.
+
+    Indexed once per tree: walking the whole tree for every call site was
+    quadratic, 84% of the scan of a 17,000-line single-file server.
+    """
+    index = getattr(tree, "_actenon_call_index", None)
+    if index is None:
+        index = {}
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call):
+                index.setdefault((node.lineno, node.col_offset), node)
+        tree._actenon_call_index = index
+    return index.get((line, col))
 
 
 # ---------------------------------------------------------------------------

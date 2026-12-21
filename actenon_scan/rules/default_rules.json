@@ -86,6 +86,10 @@
         "patterns": [
           "\\bDELETE\\s+FROM\\b",
           "\\bDROP\\s+(TABLE|DATABASE)\\b"
+        ],
+        "verbs": [
+          "DELETE",
+          "DROP"
         ]
       },
       "priority": 30
@@ -405,6 +409,37 @@
           "\\bINSERT\\s+INTO\\b",
           "\\bUPDATE\\s+.*\\s+SET\\b",
           "\\bTRUNCATE\\b"
+        ],
+        "verbs": [
+          "INSERT",
+          "UPDATE",
+          "MERGE",
+          "REPLACE",
+          "UPSERT",
+          "TRUNCATE",
+          "ALTER",
+          "CREATE"
+        ]
+      },
+      "priority": 30
+    },
+    {
+      "id": "SQL-READ-DYNAMIC",
+      "category": "database_read",
+      "severity": "medium",
+      "cwe": "CWE-89",
+      "owasp": "LLM06",
+      "description": "SQL read whose text is built from a function parameter: the caller influences what is read",
+      "match": {
+        "type": "sql_execute_pattern",
+        "patterns": [],
+        "verbs": [
+          "SELECT",
+          "SHOW",
+          "DESCRIBE",
+          "DESC",
+          "EXPLAIN",
+          "VALUES"
         ]
       },
       "priority": 30
@@ -793,6 +828,10 @@
           "client.put",
           "client.patch",
           "client.delete"
+        ],
+        "http_receiver_for": [
+          "client",
+          "session"
         ]
       },
       "escalate_when": {

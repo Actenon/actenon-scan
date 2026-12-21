@@ -12,6 +12,7 @@ from actenon_scan.baseline import is_in_baseline
 from actenon_scan.detectors.guards import check_guard, GuardCheckResult
 from actenon_scan.detectors.exposure import (
     escalation_source_is_tool_handler,
+    helper_param_escalates,
     path_confined_to_root,
     readonly_gate_dominates,
 )
@@ -228,6 +229,17 @@ def _find_call_at_line(tree: ast.Module, line: int) -> ast.Call | None:
     """Find the ast.Call node at the given line number."""
     for node in ast.walk(tree):
         if isinstance(node, ast.Call) and hasattr(node, "lineno") and node.lineno == line:
+            return node
+    return None
+
+
+def _sink_call(tree: ast.Module, sf) -> ast.Call | None:
+    """The sink's own call: `open(p, "w").write(x)` holds two on one line."""
+    from actenon_scan.detectors.sinks import _call_to_text
+
+    for node in ast.walk(tree):
+        if (isinstance(node, ast.Call) and node.lineno == sf.line and node.col_offset == sf.col
+                and _call_to_text(node) == sf.call_text):
             return node
     return None
 
@@ -1669,8 +1681,13 @@ def scan_path(
                 # parameter is a model-supplied tool argument. In a helper, a
                 # same-class method or a workflow step (MetaGPT Action.run),
                 # parameters come from the surrounding code.
-                if sf.escalated_by == "derives_from_param" and not escalation_source_is_tool_handler(
-                    tree, sf.line, reach
+                if sf.escalated_by == "derives_from_param" and not (
+                    helper_param_escalates(
+                        tree, _sink_call(tree, sf), sf.escalate_when,
+                        rules.reachability.get("tool_methods", []),
+                    )
+                    if reach.signals[:1] == ["tool_base_class_helper"]
+                    else escalation_source_is_tool_handler(tree, sf.line, reach)
                 ):
                     sf.severity = sf.base_severity or sf.severity
 
@@ -1709,7 +1726,7 @@ def scan_path(
                     bound, read_siblings = readonly_gate_dominates(tree, sf.line, parent_map, filepath)
                     uses_sibling_files = uses_sibling_files or read_siblings
                     if not bound and sf.category in ("data_destruction", "file_mutation"):
-                        bound = path_confined_to_root(tree, sink_node, parent_map)
+                        bound = path_confined_to_root(tree, _sink_call(tree, sf), parent_map)
                     if bound:
                         guard_result = GuardCheckResult(guarded=True, message=bound)
 
@@ -2029,6 +2046,10 @@ def _scan_typescript_files(
             "**/*.spec.cjs",
             "**/*.bench.ts",
             "**/*.bench.js",
+            # Minified bundles, by name only. A line-length heuristic would also
+            # skip real tools that embed HTML or images.
+            "**/*.min.js",
+            "**/*.min.mjs",
             # Vitest type-check suites (typecheck.include): type-checked, never run.
             "**/*.test-d.ts",
             "**/*.test-d.mts",

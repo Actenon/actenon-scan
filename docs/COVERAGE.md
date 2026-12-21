@@ -462,6 +462,33 @@ with writes switched on, is still ungated. The inventory entry says which bound
 applied. TypeScript confinement and read-only gates are not recognised, so
 those sinks stay findings.
 
+## Round 4: receivers, SQL verbs, helpers
+
+- **`client.*` / `session.*` egress needs an HTTP client**: one that traces to
+  an HTTP library (import, binding, `with`, annotation, or a same-module
+  function returning one), or a call shaped like HTTP (URL or `/path`
+  argument, `json=`, `headers=`, ...). A cache or ORM `client.delete(key)` is
+  no longer egress. No rule covers key-value cache deletion, so it is not
+  reported at all.
+- **SQL is classified by its verb.** `DELETE`/`DROP` text is DATA-DELETE-SQL,
+  other writes are DATABASE-MUTATE, and a read whose text is built from a
+  parameter is SQL-READ-DYNAMIC (MEDIUM). A statement whose verb is unknown
+  (the caller supplies the text) stays DATA-DELETE-SQL. Some drivers run
+  stacked statements, so an unquoted parameter inside a SELECT can still
+  carry a second statement; the MEDIUM finding stands for that.
+- **A tool method that another entry method calls through `self` is a helper.**
+  It is reported, and is HIGH only for a parameter the caller fills with a
+  model-supplied value. `_run`/`_arun` and similar pairs both stay entry points.
+- **Same-module functions are followed one level.** The flow ends only when no
+  return value can carry the argument; closures, generators and values stored
+  by mutation count as carrying it. The only library call that ends a flow is
+  `mimetypes.guess_extension` (a fixed table). Response headers and bodies
+  never do.
+
+Known gap: a file is analysed only if it contains one of a list of sink words.
+A tool whose only sink is `client.post(...)` on a client imported from another
+module, with no HTTP library named in the file, is not analysed.
+
 ## Reading the benchmark honestly
 
 The scores are not interchangeable, and only some of them are hard gates.

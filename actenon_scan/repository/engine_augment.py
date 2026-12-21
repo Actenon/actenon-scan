@@ -1317,9 +1317,13 @@ def _find_enclosing_function_node(
     range contains ``line``. Returns None if no enclosing function."""
     candidate: ast.FunctionDef | ast.AsyncFunctionDef | None = None
     candidate_range: tuple[int, int] | None = None
-    for node in ast.walk(tree):
-        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            continue
+    # Kept per tree, in ast.walk order: walking every node for every lookup
+    # was quadratic on large single-file servers.
+    functions = getattr(tree, "_actenon_functions", None)
+    if functions is None:
+        functions = [n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
+        tree._actenon_functions = functions
+    for node in functions:
         start = node.lineno
         end = getattr(node, "end_lineno", None) or start
         if start <= line <= end:

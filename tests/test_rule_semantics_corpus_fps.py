@@ -60,8 +60,8 @@ def test_select_fstring_in_a_local_is_not_a_deletion(tmp_path):
     assert [f for f in _py(tmp_path, src) if f[1].startswith("DATA-DELETE-SQL")] == []
 
 
-def test_select_with_a_parameter_interpolated_stays_caller_controlled(tmp_path):
-    """psycopg2 runs stacked statements: `table` can carry `x; DROP TABLE y`."""
+def test_select_with_a_parameter_interpolated_is_a_read_not_a_deletion(tmp_path):
+    """Still reported, with the claim the text supports: the caller influences a read."""
     src = '''
     import sqlite3
     from mcp.server.fastmcp import FastMCP
@@ -76,7 +76,7 @@ def test_select_with_a_parameter_interpolated_stays_caller_controlled(tmp_path):
         cursor.execute(stmt)
         return cursor.fetchall()
     '''
-    assert (12, "DATA-DELETE-SQL", "high") in _py(tmp_path, src)
+    assert [x for x in _py(tmp_path, src) if "SQL" in x[1]] == [(12, "SQL-READ-DYNAMIC", "medium")]
 
 
 def test_delete_fstring_in_a_local_is_still_reported(tmp_path):

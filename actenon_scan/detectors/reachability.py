@@ -113,7 +113,13 @@ def _reachability_for_func(
     tool_methods = reachability_cfg.get("tool_methods", [])
     if _is_tool_method(tree, func_node, tool_base_classes, tool_methods):
         result.confidence = "high"
-        result.signals.append("tool_base_class_method")
+        # Named like an entry point, but another entry method of the class
+        # calls it: a helper. Still reachable, so still reported; the engine
+        # grades it by what the caller passes (see tool_helper_calls).
+        result.signals.append(
+            "tool_base_class_helper" if tool_helper_calls(tree, func_node, tool_methods)
+            else "tool_base_class_method"
+        )
         return result
 
     # Check for HIGH confidence: function passed in a tools=[...] / plugins=[...]
@@ -515,6 +521,57 @@ def _is_tool_method(
         if base_name in tool_base_classes:
             return True
     return False
+
+
+# A framework may invoke either of these, so one calling the other does not
+# make it a helper.
+_ENTRY_TWINS = (frozenset({"_run", "_arun"}), frozenset({"run", "arun"}), frozenset({"call", "acall"}))
+
+
+def tool_helper_calls(
+    tree: ast.Module, func_node: ast.FunctionDef | ast.AsyncFunctionDef, tool_methods: list[str]
+) -> list[tuple[ast.AST, ast.Call]]:
+    """(entry method, call) pairs where another entry method calls this one through ``self``.
+
+    Looks in the method's own class and in the module's subclasses of it that
+    do not override it, since a shared base often holds the helper.
+    """
+    index = _get_module_reach_index(tree)
+    owner = index.method_id_to_class.get(id(func_node))
+    if owner is None:
+        return []
+    classes = [n for n in ast.walk(tree) if isinstance(n, ast.ClassDef)]
+    family, names = [owner], {owner.name}
+    grew = True
+    while grew:
+        grew = False
+        for c in classes:
+            if c not in family and any(_get_base_name(b) in names for b in c.bases):
+                if any(getattr(m, "name", "") == func_node.name for m in c.body):
+                    continue
+                family.append(c)
+                names.add(c.name)
+                grew = True
+    out: list[tuple[ast.AST, ast.Call]] = []
+    for c in family:
+        for m in c.body:
+            if (
+                not isinstance(m, (ast.FunctionDef, ast.AsyncFunctionDef))
+                or m.name == func_node.name
+                or m.name not in tool_methods
+                or any({m.name, func_node.name} <= twins for twins in _ENTRY_TWINS)
+            ):
+                continue
+            for n in ast.walk(m):
+                if (
+                    isinstance(n, ast.Call)
+                    and isinstance(n.func, ast.Attribute)
+                    and n.func.attr == func_node.name
+                    and isinstance(n.func.value, ast.Name)
+                    and n.func.value.id == "self"
+                ):
+                    out.append((m, n))
+    return out
 
 
 def _get_base_name(node: ast.expr) -> str:

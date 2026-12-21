@@ -131,6 +131,7 @@ def _consequence_description(category: str) -> str:
         "payments": "A payment operation is sent using model-controlled payment values.",
         "data_destruction": "A data-destruction operation is sent using model-controlled parameters.",
         "database_mutation": "A database mutation is executed using model-controlled SQL.",
+        "database_read": "A database read is built from model-controlled text, so the caller influences what is read.",
         "code_execution": "Arbitrary code is executed using model-controlled input.",
         "shell_execution": "A shell command is executed using model-controlled input.",
         "network_egress": "A network request is sent to a model-controlled URL.",

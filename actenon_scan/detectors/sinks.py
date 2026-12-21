@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import re
+from typing import Any
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -28,6 +29,9 @@ class SinkFinding:
     # enclosing function is an actual tool handler (see engine.py).
     escalated_by: str = ""
     base_severity: str = ""
+    # The rule's escalate_when, so the engine can repeat the check for a
+    # helper with only the parameters its tool method passes on.
+    escalate_when: dict[str, Any] | None = None
 
 
 def detect_sinks(
@@ -78,9 +82,18 @@ def detect_sinks(
     if parent_map is None:
         parent_map = _build_parent_map(tree)
 
+    env = _FlowEnv(tree)
+    http_names: _HttpBindings | None = None
+
     for node in ast.walk(tree):
         if isinstance(node, ast.Call):
             for rule in sorted_rules:
+                generic = rule.match.get("http_receiver_for")
+                if generic and _generic_receiver(node, generic):
+                    if http_names is None:
+                        http_names = _HttpBindings(tree)
+                    if not http_names.is_http_call(node):
+                        continue
                 if _match_call(
                     node, rule, var_types,
                     self_attr_origins=self_attr_origins,
@@ -99,7 +112,7 @@ def detect_sinks(
                     # block and the condition matches, upgrade severity.
                     if rule.escalate_when:
                         enclosing_func = _find_enclosing_function_with_parents(node, parent_map)
-                        if _check_escalate(node, rule.escalate_when, enclosing_func):
+                        if _check_escalate(node, rule.escalate_when, enclosing_func, env):
                             severity = rule.escalate_when.get("severity", "high")
                             escalated_by = rule.escalate_when.get("type", "")
 
@@ -113,6 +126,7 @@ def detect_sinks(
                         call_text=_call_to_text(node),
                         escalated_by=escalated_by,
                         base_severity=rule.severity,
+                        escalate_when=rule.escalate_when,
                     ))
                     break  # one finding per call
 
@@ -123,6 +137,7 @@ def detect_sinks(
                     if _is_sql_execute_call(
                         node, rule,
                         parent_map=parent_map,
+                        env=env,
                         var_types=var_types,
                         self_attr_origins=self_attr_origins,
                         import_aliases=import_aliases,
@@ -147,7 +162,7 @@ def detect_sinks(
                         escalated_by = ""
                         if rule.escalate_when:
                             enclosing_func = _find_enclosing_function_with_parents(node, parent_map)
-                            if _check_escalate(node, rule.escalate_when, enclosing_func):
+                            if _check_escalate(node, rule.escalate_when, enclosing_func, env):
                                 severity = rule.escalate_when.get("severity", "high")
                                 escalated_by = rule.escalate_when.get("type", "")
                         findings.append(SinkFinding(
@@ -160,6 +175,7 @@ def detect_sinks(
                             call_text=_call_to_text(node),
                             escalated_by=escalated_by,
                             base_severity=rule.severity,
+                            escalate_when=rule.escalate_when,
                         ))
                         break
 
@@ -214,6 +230,8 @@ def _check_escalate(
     node: ast.Call,
     escalate: dict[str, Any],
     enclosing_func: ast.FunctionDef | ast.AsyncFunctionDef | None,
+    env: "_FlowEnv | None" = None,
+    seeds: set[str] | None = None,
 ) -> bool:
     """Check if the escalate_when condition is met.
 
@@ -232,7 +250,7 @@ def _check_escalate(
 
     esc_type = escalate.get("type", "")
     if esc_type == "derives_from_param":
-        tainted = _param_derived_names(enclosing_func)
+        tainted = _param_derived_names(enclosing_func, env, seeds=seeds)
         if not tainted:
             return False
         candidates: list[ast.expr] = []
@@ -254,7 +272,7 @@ def _check_escalate(
             candidates.extend(node.args[i] for i in positions if i < len(node.args))
             keywords = set(escalate.get("arg_keywords", []))
             candidates.extend(kw.value for kw in node.keywords if kw.arg in keywords)
-        return any(_derives(c, tainted) for c in candidates)
+        return any(_derives(c, tainted, env) for c in candidates)
     if esc_type == "arg_is_tainted":
         arg_positions = escalate.get("arg_positions", [])
         arg_keywords = escalate.get("arg_keywords", [])
@@ -396,21 +414,215 @@ _FLOW_SANITISING_METHODS = frozenset({"hexdigest", "digest"})
 _FLOW_SANITISING_FUNCS = frozenset({"len", "int", "float", "bool"})
 
 
-def _derives(node: ast.AST, tainted: set[str]) -> bool:
+# ---------------------------------------------------------------------------
+# HTTP receivers
+# ---------------------------------------------------------------------------
+# `client.delete(...)` is an HTTP request only when `client` is an HTTP
+# client. Cache, queue and database clients share the verbs.
+
+_HTTP_LIBRARIES = frozenset({"httpx", "requests", "aiohttp", "urllib3", "httpcore", "niquests", "requests_oauthlib", "authlib"})
+_HTTP_ONLY_KEYWORDS = frozenset({"json", "headers", "params", "cookies", "files", "allow_redirects", "follow_redirects"})
+_URL_WORDS = frozenset({"url", "uri", "endpoint"})
+
+
+def _generic_receiver(node: ast.Call, names: list[str]) -> bool:
+    """``client.post(...)`` / ``self.client.post(...)``: matched by variable name only."""
+    if not isinstance(node.func, ast.Attribute):
+        return False
+    recv = node.func.value
+    last = recv.attr if isinstance(recv, ast.Attribute) else recv.id if isinstance(recv, ast.Name) else ""
+    return last in names
+
+
+class _HttpBindings:
+    """Which receivers in a module are HTTP clients, from imports, bindings and annotations."""
+
+    def __init__(self, tree: ast.Module) -> None:
+        self.modules: dict[str, str] = {}
+        self.bound: dict[str, list[ast.AST]] = {}
+        self._known: dict[str, bool] = {}
+        self.functions = {n.name: n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
+        for n in ast.walk(tree):
+            if isinstance(n, ast.Import):
+                for a in n.names:
+                    self.modules[a.asname or a.name.split(".")[0]] = a.name.split(".")[0]
+            elif isinstance(n, ast.ImportFrom) and n.module:
+                for a in n.names:
+                    self.modules[a.asname or a.name] = n.module.split(".")[0]
+            elif isinstance(n, ast.Assign):
+                for t in n.targets:
+                    self._bind(t, n.value)
+            elif isinstance(n, ast.AnnAssign):
+                self._bind(n.target, n.annotation)
+                if n.value is not None:
+                    self._bind(n.target, n.value)
+            elif isinstance(n, ast.arg) and n.annotation is not None:
+                self.bound.setdefault(n.arg, []).append(n.annotation)
+            elif isinstance(n, ast.withitem) and n.optional_vars is not None:
+                self._bind(n.optional_vars, n.context_expr)
+
+    def _bind(self, target: ast.AST, value: ast.AST) -> None:
+        name = target.id if isinstance(target, ast.Name) else target.attr if isinstance(target, ast.Attribute) else ""
+        if name:
+            self.bound.setdefault(name, []).append(value)
+
+    def _name_is_http(self, name: str) -> bool:
+        """Resolved once per name; a cycle counts as no evidence."""
+        if name not in self._known:
+            self._known[name] = False
+            self._known[name] = self.modules.get(name) in _HTTP_LIBRARIES or any(
+                self._is_http_value(v) for v in self.bound.get(name, []))
+        return self._known[name]
+
+    def _is_http_value(self, node: ast.AST | None) -> bool:
+        """Whether the expression (or annotation) itself is an HTTP client. Arguments do not count."""
+        if node is None:
+            return False
+        if isinstance(node, ast.Await):
+            return self._is_http_value(node.value)
+        if isinstance(node, ast.Constant):  # string annotation
+            return isinstance(node.value, str) and re.split(r"[.\[ |]", node.value)[0] in _HTTP_LIBRARIES
+        if isinstance(node, ast.Name):
+            return self._name_is_http(node.id)
+        if isinstance(node, ast.Attribute):
+            root = node
+            while isinstance(root, ast.Attribute):
+                root = root.value
+            if isinstance(root, ast.Name) and root.id in ("self", "cls"):
+                return self._name_is_http(node.attr)
+            return self._is_http_value(root)
+        if isinstance(node, ast.Call):
+            name = _get_call_name(node).rsplit(".", 1)[-1]
+            fn = self.functions.get(name)
+            if fn is not None:
+                key = f"{name}()"
+                if key not in self._known:
+                    self._known[key] = False
+                    self._known[key] = self._is_http_value(fn.returns) or any(
+                        self._is_http_value(r.value) for r in ast.walk(fn) if isinstance(r, (ast.Return, ast.Yield)))
+                if self._known[key]:
+                    return True
+            return self._is_http_value(node.func)
+        if isinstance(node, ast.Subscript):  # Optional[httpx.Client], AsyncIterator[ClientSession]
+            return self._is_http_value(node.value) or self._is_http_value(node.slice)
+        if isinstance(node, (ast.BinOp, ast.BoolOp, ast.IfExp, ast.Tuple)):
+            return any(self._is_http_value(c) for c in ast.iter_child_nodes(node) if isinstance(c, ast.expr))
+        return False
+
+    def is_http_call(self, node: ast.Call) -> bool:
+        recv = node.func.value
+        name = recv.attr if isinstance(recv, ast.Attribute) else recv.id
+        if self._name_is_http(name):
+            return True
+        # Receiver built elsewhere: the call itself must be shaped like HTTP.
+        if any(k.arg in _HTTP_ONLY_KEYWORDS or k.arg in _URL_WORDS for k in node.keywords):
+            return True
+        first = node.args[0] if node.args else None
+        if isinstance(first, ast.JoinedStr) and first.values:
+            first = first.values[0] if isinstance(first.values[0], ast.Constant) else (
+                getattr(first.values[0], "value", None))
+        if isinstance(first, ast.Constant) and isinstance(first.value, str):
+            return first.value.startswith(("http://", "https://", "/"))
+        ident = first.attr if isinstance(first, ast.Attribute) else first.id if isinstance(first, ast.Name) else ""
+        return bool(_identifier_tokens(ident) & _URL_WORDS)
+
+
+class _FlowEnv:
+    """What a module lets the flow check see through: its own functions, one level."""
+
+    def __init__(self, tree: ast.Module) -> None:
+        defs: dict[str, list] = {}
+        self.guess_extension: set[str] = set()
+        for n in tree.body:
+            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                defs.setdefault(n.name, []).append(n)
+        for n in ast.walk(tree):
+            if isinstance(n, ast.ImportFrom) and n.module == "mimetypes":
+                self.guess_extension |= {a.asname or a.name for a in n.names if a.name == "guess_extension"}
+            elif isinstance(n, ast.Import):
+                self.guess_extension |= {
+                    f"{a.asname or a.name}.guess_extension" for a in n.names if a.name == "mimetypes"}
+        # A name rebound at module level is not provably this function.
+        rebound = {t for n in tree.body if isinstance(n, ast.Assign) for x in n.targets for t in _target_names(x)}
+        self.functions = {k: v[0] for k, v in defs.items() if len(v) == 1 and k not in rebound}
+
+
+def _call_result_derives(fn, call: ast.Call, tainted: set[str], env: "_FlowEnv") -> bool:
+    """Whether a same-module helper's return value carries a derived argument.
+
+    One level only: inside the helper every further call propagates.
+    """
+    if any(isinstance(a, ast.Starred) for a in call.args) or any(k.arg is None for k in call.keywords):
+        return True
+    a = fn.args
+    positional = [x.arg for x in (*a.posonlyargs, *a.args)]
+    seeds: set[str] = set()
+    for i, arg in enumerate(call.args):
+        if _derives(arg, tainted, env):
+            seeds.add(positional[i] if i < len(positional) else (a.vararg.arg if a.vararg else ""))
+    for kw in call.keywords:
+        if _derives(kw.value, tainted, env):
+            seeds.add(kw.arg if kw.arg in {*positional, *(x.arg for x in a.kwonlyargs)}
+                      else (a.kwarg.arg if a.kwarg else ""))
+    if "" in seeds:
+        return True
+    if not seeds:
+        return False
+    # Only a proof ends the flow, so anything not modelled counts as a leak:
+    # closures and generators, and values stored by mutation
+    # (parts.append(x), d[k] = x, obj.a = x, fill(buf, x)).
+    if any(isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda,
+                          ast.Yield, ast.YieldFrom, ast.Global, ast.Nonlocal))
+           for b in fn.body for n in ast.walk(b)):
+        return True
+    names = _param_derived_names(fn, seeds=seeds)
+    body = list(_function_body_nodes(fn))
+    while True:
+        stored: set[str] = set()
+        for n in body:
+            if isinstance(n, ast.Call) and _derives(n, names):
+                for x in (n.func.value if isinstance(n.func, ast.Attribute) else None,
+                          *n.args, *(k.value for k in n.keywords)):
+                    if isinstance(x, ast.Name):
+                        stored.add(x.id)
+            elif isinstance(n, (ast.Assign, ast.AugAssign, ast.AnnAssign)) and n.value is not None:
+                targets = n.targets if isinstance(n, ast.Assign) else [n.target]
+                if _derives(n.value, names) or any(
+                        isinstance(t, ast.Subscript) and _derives(t.slice, names) for t in targets):
+                    for t in targets:
+                        while isinstance(t, (ast.Subscript, ast.Attribute)):
+                            t = t.value
+                        stored.update(_target_names(t))
+        if stored <= names:
+            break
+        names = _param_derived_names(fn, seeds=seeds, extra=names | stored)
+    for n in body:
+        if isinstance(n, ast.Return) and n.value is not None and _derives(n.value, names):
+            return True
+    return False
+
+
+def _derives(node: ast.AST, tainted: set[str], env: "_FlowEnv | None" = None) -> bool:
     """Whether an expression's value can carry a name in ``tainted``."""
     if isinstance(node, ast.Name):
         return node.id in tainted
     if isinstance(node, ast.Constant):
         return False
-    if isinstance(node, ast.Lambda):
+    if isinstance(node, (ast.Lambda, ast.Compare)) or (
+            isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not)):
         return False
+    if isinstance(node, ast.IfExp):  # the condition picks a branch, it is not in the value
+        return _derives(node.body, tainted, env) or _derives(node.orelse, tainted, env)
     if isinstance(node, ast.Attribute):
         # self.attr and module.attr are not followed (as in _is_tainted);
         # param.attr is.
         root = node.value
         while isinstance(root, ast.Attribute):
             root = root.value
-        return isinstance(root, ast.Name) and root.id in tainted
+        if isinstance(root, ast.Name):
+            return root.id in tainted
+        # requests.get(url).headers, items[i].path: as derived as their source.
+        return _derives(root, tainted, env)
     if isinstance(node, ast.Call):
         func = node.func
         if isinstance(func, ast.Attribute) and func.attr in _FLOW_SANITISING_METHODS:
@@ -422,15 +634,23 @@ def _derives(node: ast.AST, tainted: set[str]) -> bool:
             dir_args = [kw.value for kw in node.keywords if kw.arg == "dir"]
             if func.attr == "mkstemp" or func.attr == "mkdtemp":
                 dir_args += node.args[2:3]
-            return any(_derives(a, tainted) for a in dir_args)
+            return any(_derives(a, tainted, env) for a in dir_args)
         if isinstance(func, ast.Name) and func.id in _FLOW_SANITISING_FUNCS:
             return False
-        if isinstance(func, ast.Attribute) and _derives(func.value, tainted):
+        if env is not None:
+            # mimetypes.guess_extension returns an entry of a fixed table or
+            # None, never text from its argument. This is the only library
+            # call that ends the flow; response headers and bodies do not.
+            if _get_call_name(node) in env.guess_extension:
+                return False
+            if isinstance(func, ast.Name) and func.id in env.functions:
+                return _call_result_derives(env.functions[func.id], node, tainted, env)
+        if isinstance(func, ast.Attribute) and _derives(func.value, tainted, env):
             return True
-        return any(_derives(a, tainted) for a in node.args) or any(
-            _derives(kw.value, tainted) for kw in node.keywords
+        return any(_derives(a, tainted, env) for a in node.args) or any(
+            _derives(kw.value, tainted, env) for kw in node.keywords
         )
-    return any(_derives(child, tainted) for child in ast.iter_child_nodes(node))
+    return any(_derives(child, tainted, env) for child in ast.iter_child_nodes(node))
 
 
 def _target_names(target: ast.AST) -> list[str]:
@@ -454,14 +674,27 @@ def _function_body_nodes(func: ast.FunctionDef | ast.AsyncFunctionDef):
                 stack.append(child)
 
 
-def _param_derived_names(func: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:
-    """Local names whose value derives from a parameter of ``func`` (``self``/``cls`` excluded)."""
+def _param_derived_names(
+    func: ast.FunctionDef | ast.AsyncFunctionDef,
+    env: "_FlowEnv | None" = None,
+    *,
+    seeds: set[str] | None = None,
+    extra: set[str] | None = None,
+) -> set[str]:
+    """Local names whose value derives from a parameter of ``func`` (``self``/``cls`` excluded).
+
+    ``seeds`` limits the starting parameters, for a helper whose caller passes
+    model-supplied values to only some of them.
+    """
     a = func.args
     tainted = {x.arg for x in (*a.posonlyargs, *a.args, *a.kwonlyargs)} - {"self", "cls"}
     if a.vararg:
         tainted.add(a.vararg.arg)
     if a.kwarg:
         tainted.add(a.kwarg.arg)
+    if seeds is not None:
+        tainted &= seeds
+    tainted |= extra or set()
     if not tainted:
         return tainted
     flows: list[tuple[list[str], ast.AST]] = []
@@ -484,7 +717,7 @@ def _param_derived_names(func: ast.FunctionDef | ast.AsyncFunctionDef) -> set[st
         changed = False
         for names, value in flows:
             new = [n for n in names if n not in tainted]
-            if new and _derives(value, tainted):
+            if new and _derives(value, tainted, env):
                 tainted.update(new)
                 changed = True
     return tainted
@@ -1290,6 +1523,7 @@ def _is_sql_execute_call(
     import_aliases: dict[str, str] | None = None,
     origin_cache: dict[int, ReceiverOrigin | None] | None = None,
     parent_map: dict[int, ast.AST] | None = None,
+    env: "_FlowEnv | None" = None,
 ) -> bool:
     """Check if this is a cursor.execute() or cursor.executemany() call.
 
@@ -1357,29 +1591,67 @@ def _is_sql_execute_call(
         # Literal SELECT-only — not reported
         return False
 
-    # A local variable whose every assignment in this function is a string
-    # (literal, f-string or concatenation) is read like a literal when none
-    # of its interpolated parts derives from a parameter: reported when any
-    # assignment matches a destructive pattern, not reported when all are
-    # read-only. `schema_query = """SELECT ... WHERE x = %s"""` then
-    # `cursor.execute(schema_query, (a, b))` is a query, not a deletion.
-    # A parameter interpolated into the string keeps it caller-controlled
-    # (`f"SELECT * FROM {table}"`): drivers such as psycopg2 run stacked
-    # statements, so `table` can carry a DROP.
+    # SQL whose text is not one literal is classified by its verb, so a
+    # SELECT is never reported as a deletion. `f"SELECT ... {x}"`, a local
+    # holding it, `sql.SQL("SELECT ...").format(...)` and `text("...")` all
+    # have a known verb.
+    verbs = set(rule.match.get("verbs", []))
+    values = [first_arg]
     if isinstance(first_arg, ast.Name) and parent_map is not None:
-        values = _local_string_assignments(first_arg, node, parent_map)
-        if values:
-            func = _find_enclosing_function_with_parents(node, parent_map)
-            derived = _param_derived_names(func) if func is not None else set()
-            if not any(_derives(v, derived) for v in values):
-                texts = [_extract_string_from_node(v) or "" for v in values]
-                return any(re.search(p, t, re.IGNORECASE) for t in texts for p in patterns)
+        values = _local_string_assignments(first_arg, node, parent_map) or [first_arg]
+    texts = [_sql_text(v) for v in values]
+    known = [_sql_verb(t) for t in texts if t is not None]
+    if len(known) == len(texts) and None not in known:
+        if any(re.search(p, t, re.IGNORECASE) for t in texts for p in patterns):
+            return True
+        func = _find_enclosing_function_with_parents(node, parent_map) if parent_map is not None else None
+        derived = _param_derived_names(func, env) if func is not None else set()
+        # Fixed text with bind parameters: nothing for the caller to change.
+        if not any(_derives(v, derived, env) for v in values):
+            return False
+        # Text containing DELETE/DROP anywhere belongs to the deletion rule.
+        if any(_SQL_DESTRUCTIVE.search(t) for t in texts):
+            return "DELETE" in verbs
+        return bool(set(known) & verbs)
 
-    # Non-literal SQL (a parameter, an attribute, a call result, or a local
-    # with a non-string assignment) — this is the CALLER-CONTROLLED case. It
-    # is strictly more dangerous than a literal because the agent controls
-    # the SQL. Always report.
-    return True
+    # The verb is unknown (a parameter, an attribute, a call result): the
+    # caller controls the whole statement, so it can delete. Reported once,
+    # by the deletion rule.
+    return "DELETE" in verbs or not verbs
+
+
+_SQL_DESTRUCTIVE = re.compile(r"\b(DELETE\s+FROM|DROP\s+(TABLE|DATABASE))\b", re.IGNORECASE)
+_SQL_VERB = re.compile(
+    r"^(?:\s|\(|--[^\n]*\n|/\*.*?\*/)*"
+    r"(SELECT|WITH|SHOW|DESCRIBE|DESC|EXPLAIN|VALUES|INSERT|UPDATE|MERGE|REPLACE|UPSERT|TRUNCATE|ALTER|CREATE|DELETE|DROP)\b",
+    re.IGNORECASE | re.DOTALL,
+)
+_SQL_WRITE_WORD = re.compile(r"\b(INSERT\s+INTO|UPDATE|MERGE|DELETE)\b", re.IGNORECASE)
+
+
+def _sql_verb(text: str) -> str | None:
+    """The statement's verb, or None when the text does not start with one."""
+    m = _SQL_VERB.match(text)
+    if m is None:
+        return None
+    verb = m.group(1).upper()
+    if verb in ("WITH", "EXPLAIN"):  # a CTE or EXPLAIN ANALYZE can wrap a write
+        w = _SQL_WRITE_WORD.search(text)
+        return w.group(1).split()[0].upper() if w else "SELECT"
+    return verb
+
+
+def _sql_text(node: ast.expr) -> str | None:
+    """Literal text of a SQL expression, seen through SQL(...), text(...), dedent(...) and .format()."""
+    if isinstance(node, ast.Call):
+        name = _get_call_name(node).rsplit(".", 1)[-1] or (
+            node.func.attr if isinstance(node.func, ast.Attribute) else "")
+        if isinstance(node.func, ast.Attribute) and node.func.attr in ("format", "strip"):
+            return _sql_text(node.func.value)
+        if name in ("SQL", "text", "dedent") and len(node.args) == 1:
+            return _sql_text(node.args[0])
+        return None
+    return _extract_string_from_node(node)
 
 
 def _local_string_assignments(
@@ -1409,7 +1681,9 @@ def _local_string_assignments(
             if any(name.id in _target_names(t) for t in n.targets):
                 if len(n.targets) != 1 or not isinstance(n.targets[0], ast.Name):
                     return None
-                if _extract_string_from_node(n.value) is None:
+                if isinstance(n.value, ast.Constant) and n.value.value is None:
+                    continue  # `query = None` placeholder: nothing to execute
+                if _sql_text(n.value) is None:
                     return None
                 values.append(n.value)
         elif isinstance(n, (ast.AnnAssign, ast.AugAssign, ast.NamedExpr)):
