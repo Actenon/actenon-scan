@@ -720,7 +720,20 @@
       "escalate_when": {
         "type": "derives_from_param",
         "receiver": true,
-        "any_arg": true,
+        "arg_positions": [
+          0,
+          1
+        ],
+        "arg_keywords": [
+          "src",
+          "dst",
+          "path",
+          "target"
+        ],
+        "content_methods": [
+          "write_text",
+          "write_bytes"
+        ],
         "severity": "high"
       }
     },

@@ -10,6 +10,11 @@ from typing import TYPE_CHECKING, Callable
 
 from actenon_scan.baseline import is_in_baseline
 from actenon_scan.detectors.guards import check_guard, GuardCheckResult
+from actenon_scan.detectors.exposure import (
+    escalation_source_is_tool_handler,
+    path_confined_to_root,
+    readonly_gate_dominates,
+)
 from actenon_scan.detectors.reachability import detect_reachability, ReachabilityResult
 from actenon_scan.detectors.sinks import detect_sinks
 from actenon_scan.capability import Capability, CapabilitySummary, guard_status_to_capability_state
@@ -892,7 +897,9 @@ def _scan_go_files(
             go_source = go_file.read_bytes()
             go_text = go_source.decode("utf-8", errors="replace")
             rel = str(go_file.relative_to(target)) if target.is_dir() else go_file.name
-            go_findings = scan_go_file(rel, go_source, guard_patterns=guard_patterns)
+            go_findings = scan_go_file(
+                rel, go_source, guard_patterns=guard_patterns, package_dir=go_file.parent
+            )
             for gf in go_findings:
                 shash = _compute_snippet_hash(go_text, gf.line)
                 findings_with_hash.append((gf, shash))
@@ -1588,6 +1595,8 @@ def scan_path(
 
         # Track per-file findings for caching. Findings for this file
         # start at this index in the findings list.
+        # Set when a result used files beside this one: not covered by the cache key.
+        uses_sibling_files = False
         _per_file_start = len(findings)
         _per_file_cap_start = len(capabilities)
         _per_file_error: str | None = None
@@ -1655,6 +1664,16 @@ def scan_path(
                     else:
                         continue  # not agent-reachable — skip
 
+                # Severity escalated from a parameter is kept only when the
+                # sink's own function is an actual tool handler: there the
+                # parameter is a model-supplied tool argument. In a helper, a
+                # same-class method or a workflow step (MetaGPT Action.run),
+                # parameters come from the surrounding code.
+                if sf.escalated_by == "derives_from_param" and not escalation_source_is_tool_handler(
+                    tree, sf.line, reach
+                ):
+                    sf.severity = sf.base_severity or sf.severity
+
                 # Suppress file-deletion findings inside `finally` blocks
                 # when the deleted path is a temp file (created with
                 # tempfile in the same function). This is cleanup, not
@@ -1682,6 +1701,17 @@ def scan_path(
                     if caller_guard.guarded:
                         guard_result = caller_guard
                         reach_source_str = "local_helper"
+
+                # Configuration bounds, inventoried rather than reported: a
+                # dominating read-only gate that is on by default, or a file
+                # path proven to stay inside a configured root.
+                if not guard_result.guarded:
+                    bound, read_siblings = readonly_gate_dominates(tree, sf.line, parent_map, filepath)
+                    uses_sibling_files = uses_sibling_files or read_siblings
+                    if not bound and sf.category in ("data_destruction", "file_mutation"):
+                        bound = path_confined_to_root(tree, sink_node, parent_map)
+                    if bound:
+                        guard_result = GuardCheckResult(guarded=True, message=bound)
 
                 # Work Order 2, Phase 2: record a Capability for every
                 # agent-reachable sink, including guarded ones. Guarded
@@ -1795,7 +1825,7 @@ def scan_path(
         # Store the per-file findings + error so subsequent runs get a
         # cache hit. The cache key incorporates content hash + config
         # hash + scanner version, so any change invalidates correctly.
-        if cache is not None:
+        if cache is not None and not uses_sibling_files:
             _per_file_findings = findings[_per_file_start:]
             # Phase 2 (D1): cache capabilities alongside findings so a
             # cache hit produces the same capability summary.
@@ -1999,6 +2029,13 @@ def _scan_typescript_files(
             "**/*.spec.cjs",
             "**/*.bench.ts",
             "**/*.bench.js",
+            # Vitest type-check suites (typecheck.include): type-checked, never run.
+            "**/*.test-d.ts",
+            "**/*.test-d.mts",
+            "**/*.test-d.cts",
+            "**/*.spec-d.ts",
+            "**/*.spec-d.mts",
+            "**/*.spec-d.cts",
         ]
         # Only add test excludes if the user didn't explicitly include test files
         if not any("test" in (g or "").lower() or "spec" in (g or "").lower() for g in (include_globs or [])):

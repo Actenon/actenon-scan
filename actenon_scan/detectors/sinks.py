@@ -23,6 +23,11 @@ class SinkFinding:
     suppressed: bool = False
     suppression_reason: str = ""
     tier: str = "production"
+    # Set when severity was raised by an escalate_when of type
+    # "derives_from_param": the engine keeps the escalation only when the
+    # enclosing function is an actual tool handler (see engine.py).
+    escalated_by: str = ""
+    base_severity: str = ""
 
 
 def detect_sinks(
@@ -89,12 +94,14 @@ def detect_sinks(
                     if rule.category == "data_destruction" and _deletes_own_temp_file(node, parent_map):
                         break
                     severity = rule.severity
+                    escalated_by = ""
                     # Check for escalation: if the rule has an escalate_when
                     # block and the condition matches, upgrade severity.
                     if rule.escalate_when:
                         enclosing_func = _find_enclosing_function_with_parents(node, parent_map)
                         if _check_escalate(node, rule.escalate_when, enclosing_func):
                             severity = rule.escalate_when.get("severity", "high")
+                            escalated_by = rule.escalate_when.get("type", "")
 
                     findings.append(SinkFinding(
                         rule_id=rule.id,
@@ -104,6 +111,8 @@ def detect_sinks(
                         line=node.lineno,
                         col=node.col_offset,
                         call_text=_call_to_text(node),
+                        escalated_by=escalated_by,
+                        base_severity=rule.severity,
                     ))
                     break  # one finding per call
 
@@ -135,10 +144,12 @@ def detect_sinks(
                 if rule.match.get("type") == "open_write":
                     if _is_open_write_call(node):
                         severity = rule.severity
+                        escalated_by = ""
                         if rule.escalate_when:
                             enclosing_func = _find_enclosing_function_with_parents(node, parent_map)
                             if _check_escalate(node, rule.escalate_when, enclosing_func):
                                 severity = rule.escalate_when.get("severity", "high")
+                                escalated_by = rule.escalate_when.get("type", "")
                         findings.append(SinkFinding(
                             rule_id=rule.id,
                             category=rule.category,
@@ -147,6 +158,8 @@ def detect_sinks(
                             line=node.lineno,
                             col=node.col_offset,
                             call_text=_call_to_text(node),
+                            escalated_by=escalated_by,
+                            base_severity=rule.severity,
                         ))
                         break
 
@@ -225,7 +238,15 @@ def _check_escalate(
         candidates: list[ast.expr] = []
         if escalate.get("receiver") and isinstance(node.func, ast.Attribute):
             candidates.append(node.func.value)
-        if escalate.get("any_arg"):
+        content_call = (
+            isinstance(node.func, ast.Attribute)
+            and node.func.attr in set(escalate.get("content_methods", []))
+        )
+        if content_call:
+            # Path.write_text(data): the argument is file content, not the
+            # target. Only the receiver (the path) can make the write HIGH.
+            pass
+        elif escalate.get("any_arg"):
             candidates.extend(node.args)
             candidates.extend(kw.value for kw in node.keywords)
         else:
@@ -394,6 +415,14 @@ def _derives(node: ast.AST, tainted: set[str]) -> bool:
         func = node.func
         if isinstance(func, ast.Attribute) and func.attr in _FLOW_SANITISING_METHODS:
             return False
+        if _is_tempfile_call(node):
+            # A tempfile creator returns a fresh, uniquely named path; a
+            # suffix or prefix cannot move it (creation fails if they try).
+            # Only the directory it is created in can be steered.
+            dir_args = [kw.value for kw in node.keywords if kw.arg == "dir"]
+            if func.attr == "mkstemp" or func.attr == "mkdtemp":
+                dir_args += node.args[2:3]
+            return any(_derives(a, tainted) for a in dir_args)
         if isinstance(func, ast.Name) and func.id in _FLOW_SANITISING_FUNCS:
             return False
         if isinstance(func, ast.Attribute) and _derives(func.value, tainted):

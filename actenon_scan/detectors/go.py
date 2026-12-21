@@ -306,6 +306,7 @@ def scan_go_file(
     filepath: str,
     source: bytes,
     guard_patterns: list[str] | None = None,
+    package_dir=None,
 ) -> list[GoFinding]:
     """Scan a single Go source file for consequential actions.
 
@@ -400,6 +401,13 @@ def scan_go_file(
                     )
                     guard_status = gs
                     guard_message = gm
+
+                # A path proven to stay inside a configured root is recorded
+                # in the capability inventory, not reported.
+                if not guard_status and rule["category"] in ("data_destruction", "file_mutation"):
+                    bound = _go_path_confined(func_node, call_node, source, package_dir)
+                    if bound:
+                        guard_status, guard_message = "guarded", bound
 
                 # Work Order 2.1: do NOT suppress guarded findings here.
                 # Return them with guard_status="guarded" so the engine can
@@ -547,6 +555,142 @@ def _match_sql(rule: dict, call_node, call_name: str, source: bytes) -> bool:
 # ---------------------------------------------------------------------------
 # Guard recognition (ITEM 1)
 # ---------------------------------------------------------------------------
+
+
+# ---------------------------------------------------------------------------
+# Paths confined to a configured root
+# ---------------------------------------------------------------------------
+
+_GO_TWO_PATH_CALLS = frozenset({"Rename", "Symlink", "Link"})
+
+
+def _go_text(node, source: bytes) -> str:
+    return source[node.start_byte:node.end_byte].decode("utf-8", errors="replace")
+
+
+def _go_package_functions(package_dir) -> dict[str, list[tuple]]:
+    """name -> [(function node, source)] for the non-test .go files of a package."""
+    from pathlib import Path
+
+    import tree_sitter_go as tsgo
+    from tree_sitter import Language, Parser
+
+    out: dict[str, list[tuple]] = {}
+    parser = Parser(Language(tsgo.language()))
+    for f in sorted(Path(package_dir).glob("*.go")):
+        if f.name.endswith("_test.go"):
+            continue
+        try:
+            src = f.read_bytes()
+        except OSError:
+            continue
+        for fn in _iter_functions(parser.parse(src).root_node):
+            out.setdefault(_get_func_name(fn, src), []).append((fn, src))
+    return out
+
+
+def _go_exits(block, source: bytes) -> bool:
+    return any(c.type == "return_statement" for n in block.children for c in [n, *n.children])
+
+
+def _go_is_containment_predicate(fn, source: bytes) -> bool:
+    """Compares a path with a receiver-held root, separator-safe."""
+    recv = fn.child_by_field_name("receiver")
+    body = fn.child_by_field_name("body")
+    if recv is None or body is None:
+        return False
+    names = [_go_text(n, source) for n in _walk(recv) if n.type == "identifier"]
+    text = _go_text(body, source)
+    uses_config = any(f"{r}." in text for r in names)
+    prefix = "strings.HasPrefix(" in text and "Separator" in text
+    return uses_config and (prefix or "filepath.IsLocal(" in text)
+
+
+def _go_is_confining_validator(fn, source: bytes, package: dict) -> bool:
+    """Every success return is a value a containment predicate checked, after
+    symlinks were resolved."""
+    body = fn.child_by_field_name("body")
+    if body is None or b"filepath.EvalSymlinks(" not in source[body.start_byte:body.end_byte]:
+        return False
+    checks: list[tuple[int, str]] = []
+    for n in _walk(body):
+        if n.type != "if_statement":
+            continue
+        cond, then = n.child_by_field_name("condition"), n.child_by_field_name("consequence")
+        if cond is None or then is None or not _go_text(cond, source).startswith("!") or not _go_exits(then, source):
+            continue
+        for c in _walk(cond):
+            if c.type != "call_expression":
+                continue
+            defs = package.get(_get_call_name(c, source).rsplit(".", 1)[-1], [])
+            args = c.child_by_field_name("arguments")
+            if len(defs) == 1 and args is not None and len(args.named_children) == 1 \
+                    and _go_is_containment_predicate(*defs[0]):
+                checks.append((n.end_byte, _go_text(args.named_children[0], source)))
+    successes = 0
+    for n in _walk(body):
+        if n.type != "return_statement" or not n.named_children:
+            continue
+        exprs = [_go_text(c, source) for c in (
+            n.named_children[0].named_children if n.named_children[0].type == "expression_list" else n.named_children)]
+        if len(exprs) != 2 or exprs[1] != "nil":
+            continue
+        successes += 1
+        if not any(end <= n.start_byte and v == exprs[0] for end, v in checks):
+            return False
+    return successes > 0
+
+
+def _go_path_confined(func_node, call_node, source: bytes, package_dir) -> str:
+    """Why the sink's path cannot leave a configured root, or "".
+
+    Each path argument must be a local bound once by `p, err := validate(x)`,
+    followed directly by `if err != nil { return }`, where `validate` has one
+    definition in the package and is a confining validator.
+    """
+    args = call_node.child_by_field_name("arguments")
+    if package_dir is None or args is None or not args.named_children:
+        return ""
+    count = 2 if _get_call_name(call_node, source).rsplit(".", 1)[-1] in _GO_TWO_PATH_CALLS else 1
+    paths = args.named_children[:count]
+    if len(paths) < count or any(p.type != "identifier" for p in paths):
+        return ""
+    package = None
+    names = []
+    for p in paths:
+        name = _go_text(p, source)
+        binds = [n for n in _walk(func_node)
+                 if n.type in ("short_var_declaration", "assignment_statement")
+                 and (left := n.child_by_field_name("left")) is not None
+                 and name in [_go_text(c, source) for c in left.named_children]]
+        if len(binds) != 1 or binds[0].start_byte >= call_node.start_byte:
+            return ""
+        right = binds[0].child_by_field_name("right")
+        calls = [c for c in right.named_children if c.type == "call_expression"] if right is not None else []
+        nxt = binds[0].next_named_sibling
+        if len(calls) != 1 or nxt is None or nxt.type != "if_statement":
+            return ""
+        # The check must be on the error this call returned, and separate from
+        # the sink: `if err := os.Remove(p); err != nil` checks the deletion.
+        lhs = [_go_text(c, source) for c in binds[0].child_by_field_name("left").named_children]
+        cond, then = nxt.child_by_field_name("condition"), nxt.child_by_field_name("consequence")
+        if (
+            len(lhs) != 2 or lhs[0] != name or lhs[1] == "_"
+            or nxt.child_by_field_name("initializer") is not None
+            or nxt.end_byte > call_node.start_byte
+            or cond is None or then is None
+            or _go_text(cond, source).replace(" ", "") != f"{lhs[1]}!=nil"
+            or not _go_exits(then, source)
+        ):
+            return ""
+        if package is None:
+            package = _go_package_functions(package_dir)
+        validator = _get_call_name(calls[0], source).rsplit(".", 1)[-1]
+        defs = package.get(validator, [])
+        if len(defs) != 1 or not _go_is_confining_validator(*defs[0], package):
+            return ""
+        names.append(validator)
+    return f"path comes from {names[0]}(), which resolves symlinks and rejects paths outside the configured root"
 
 
 def _check_go_guard(
