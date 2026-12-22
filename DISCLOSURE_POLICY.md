@@ -50,6 +50,27 @@ For requested scans:
 6. **Corrections.** The report is corrected where evidence supports correction. False positives are removed. Guard-outside-scope findings are reclassified.
 7. **No automatic publication.** The report is not published without explicit consent.
 
+## Disclosure window
+
+For independently identified findings. Requested scans are unaffected: they
+are published only with the maintainer's consent, however much time passes.
+
+- **Day 0** is the day we first contact the maintainer, or the day we ask for
+  a private contact if the project has no private channel.
+- **If the maintainer replies with a private channel**, the 90 days restart on
+  the day we send the technical details. If nobody replies, Day 0 stays at
+  first contact.
+- **Day 14: acknowledgement check.** If nobody has replied, we follow up once
+  and look for another contact route.
+- **Day 90: backstop.** We may publish the finding from day 90, fixed or not.
+  We may publish earlier if a fix is released or the maintainer agrees, and
+  later if we agree an extension.
+- **If it is not fixed when we publish**, we include no working exploit
+  payload.
+
+The candidate-versus-confirmed and language rules in this policy still apply
+to anything published.
+
 ## Publication consent
 
 For requested scans:
