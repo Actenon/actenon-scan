@@ -9,7 +9,7 @@ export ACTENON_SCAN="actenon-scan[all] @ git+https://github.com/Actenon/actenon-
 uvx --from "$ACTENON_SCAN" actenon-scan scan .
 ```
 
-PyPI has 1.5.0, which has `scan` but not `chains`, `abom` or `lock`. Until 1.6.0 is published,
+PyPI has 1.5.0, which has `scan` but not `abom` or `lock`. Until 1.6.0 is published,
 run from the pinned commit above. `uvx` comes with [uv](https://docs.astral.sh/uv/).
 
 <!-- PYTHON-BADGE:START -->
@@ -69,40 +69,10 @@ uvx --from "$ACTENON_SCAN" actenon-scan scan tests/fixtures/vulnerable --format 
 
 Other `--format` values: `pretty` (default), `list`, `json`, `sarif`, `markdown`.
 
-## Combinations of capabilities: `chains`
-
-`chains` reports capabilities that are dangerous together. It has four rules:
-`CHAIN-SECRET-EXFIL` (a secret read flows into an outbound send in the same function),
-`CHAIN-PERSISTENCE-POISONING` (an unguarded write to agent instruction, skill or MCP config files),
-`CHAIN-LETHAL-TRIFECTA` and `CHAIN-DESTRUCTIVE-AUTONOMY`. The last two are workspace-level:
-they report that the capabilities coexist in the scanned code, not a traced path between them.
-
-```bash
-uvx --from "$ACTENON_SCAN" actenon-scan chains tests/fixtures/vulnerable
-```
-
-Output (exit code 1, because a chain meets the default `--fail-on high`):
-
-```text
-COMPOUND CONSEQUENCE CHAINS
-
-Target: tests/fixtures/vulnerable (6 files scanned, 9 unguarded sink findings)
-Identified 1 compound risk chain(s):
-
-  [HIGH] 1. Unguarded Financial & Execution/Destructive Autonomy (CHAIN-DESTRUCTIVE-AUTONOMY)
-    Evidence mode: CAPABILITY_COMBINATION
-    Summary:       Agent workspace exposes unguarded financial actions (`PAY-STRIPE-REFUND` at refund_tool.py:10) alongside unguarded execution/destructive capabilities (`EXEC-SHELL` at replit_incident.py:15).
-    Trace:
-      -> [CAPABILITY] refund_tool.py:10  Unguarded financial action (`PAY-STRIPE-REFUND`)
-           stripe.Refund.create(payment_intent=payment_id, amount=amount)
-      -> [CAPABILITY] replit_incident.py:15  Unguarded execution/destruction (`EXEC-SHELL`)
-           subprocess.run(['psql', '-d', database, '-c', 'DROP INDEX IF EXISTS old_idx;'], check=True)
-```
-
 ## Inventory: `abom`
 
 `abom` writes an Agent Bill of Materials: every consequential capability, its guard status,
-chains, configured MCP servers and instruction files.
+configured MCP servers and instruction files.
 
 ```bash
 uvx --from "$ACTENON_SCAN" actenon-scan abom tests/fixtures/vulnerable
@@ -126,10 +96,14 @@ Capability Inventory:
 
 `--format json` and `--format markdown` are also available.
 
+**Ignore the "Compound consequence chains" line.** Chain detection is experimental and unverified;
+see [Experimental: `chains`](#experimental-chains).
+
 ## Authority diff on pull requests: `lock`
 
 `lock` records the current capabilities in `actenon.lock.json`. `lock --check` exits 1 when the
-code has a capability or chain that is not in the lockfile.
+code has a capability that is not in the lockfile. For now it also exits 1 on a new
+[experimental chain](#experimental-chains).
 
 ```bash
 mkdir -p /tmp/lock-demo && cp tests/fixtures/vulnerable/refund_tool.py /tmp/lock-demo/
@@ -160,6 +134,12 @@ Two other pull-request options:
   `scan` through the `Actenon/actenon-scan@v1` Action on pull requests, posts one PR comment and
   uploads SARIF. It does not block merging unless you generate it with
   `actenon-scan install github --blocking`. It does not run `lock`.
+
+## Experimental: `chains`
+
+The `chains` command, and the chain lines in `abom` and `lock`, try to spot capabilities that are
+dangerous together. They are unverified, and in our own hand audit on public repositories the results
+did not hold up. Do not report them, act on them or gate CI on `actenon-scan chains`.
 
 ## What a finding means
 

@@ -16,7 +16,7 @@
 - `actenon-scan .` — Scan current directory and print the blast-radius summary
 - `actenon-scan scan <path> --format json --fail-on none` — Machine-readable JSON output for coding agents
 - `actenon-scan audit [--machine]` — Static X-ray of MCP configs (`.mcp.json`, Cursor, Claude, IDE hosts) and `SKILL.md`/`CLAUDE.md`/`AGENTS.md` files (redacts secret values; catches unpinned `npx`/`uvx`, `/` mounts, Trojan hidden Unicode, and pipe-to-shell)
-- `actenon-scan chains <path>` — Detect multi-step compound consequence chains (`CHAIN-SECRET-EXFIL`, `CHAIN-PERSISTENCE-POISONING`, `CHAIN-LETHAL-TRIFECTA`, `CHAIN-DESTRUCTIVE-AUTONOMY`)
+- `actenon-scan chains <path>` — Experimental and unverified; do not report its results or gate CI on them
 - `actenon-scan abom <path>` — Generate deterministic Agent Bill of Materials (`actenon-abom/v1` in text, JSON, or Markdown)
 - `actenon-scan lock [--check] <path>` — Pin and enforce approved agent capabilities, guard proof states, and MCP servers in `actenon.lock.json`
 - `actenon-scan mcp-server` — Zero-dependency native JSON-RPC 2.0 stdio MCP server (`actenon_blast_radius`, `actenon_audit`, `actenon_abom`, `actenon_explain`, `actenon_fix`, `actenon_doctor`)

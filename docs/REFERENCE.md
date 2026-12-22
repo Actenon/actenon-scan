@@ -66,7 +66,6 @@ Once installed, just talk to your coding agent in plain English — or run the C
 |---|---|
 | *"What can this agent / MCP server do without permission?"* | `actenon-scan .` |
 | *"X-ray my `.mcp.json`, IDE MCP servers, and `SKILL.md` files"* | `actenon-scan audit --machine` |
-| *"Can prompt injection chain secret reads into outbound egress or poison skills?"* | `actenon-scan chains .` |
 | *"Generate an Agent Bill of Materials & lock approved capabilities for CI"* | `actenon-scan abom .` / `actenon-scan lock --check .` |
 | *"Audit my changed tools before I open a PR"* | `actenon-scan . --changed-only main` |
 | *"Why is `app/tools.py:47` flagged?"* | `actenon-scan explain app/tools.py:47` |
