@@ -57,6 +57,9 @@ are published only with the maintainer's consent, however much time passes.
 
 - **Day 0** is the day we first contact the maintainer, or the day we ask for
   a private contact if the project has no private channel.
+- **If the maintainer replies with a private channel**, the 90 days restart on
+  the day we send the technical details. If nobody replies, Day 0 stays at
+  first contact.
 - **Day 14: acknowledgement check.** If nobody has replied, we follow up once
   and look for another contact route.
 - **Day 90: backstop.** We may publish the finding from day 90, fixed or not.
