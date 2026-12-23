@@ -436,6 +436,32 @@ Limits: the check is intra-procedural. A parameter that reaches the sink only
 through another function's return value is followed (calls propagate), but a
 value stored on `self` in one method and used in another is not.
 
+## Exposure: whose argument, and is it on by default?
+
+**Parameters raise severity only in tool handlers.** `derives_from_param`
+escalates to HIGH only when the sink's own function is the tool entry point
+(decorated or wrapped tool, tools-list entry, schema or action dispatch,
+dynamic registration, method of an LLM tool base class). Same-class helpers,
+transitively reached functions and workflow steps (`Action`, `AgentAction`,
+`BaseAction`) are still reported, at the rule's base severity. The cost: a
+workflow step that runs model-written code (MetaGPT `SimpleRunCode`) is MEDIUM.
+
+**Two configuration bounds go to the capability inventory (`abom`,
+GUARD_FOUND) instead of findings**, each only when proven from source:
+
+- *Read-only by default* (Python): an `if <read-only>: raise|return` dominates
+  the sink, and the modules beside it start read-only. An opt-in
+  `--allow-write` flag proves that; an opt-in `--read-only` flag disproves it.
+- *Confined to a configured root* (Python, Go): symlinks are resolved, a
+  containment check against a configured root exits on failure, and the checked
+  value is the one used. In Go the validator may live in another file of the
+  package, and its error must be checked.
+
+These are deployment bounds, not authorization: a deletion inside the root, or
+with writes switched on, is still ungated. The inventory entry says which bound
+applied. TypeScript confinement and read-only gates are not recognised, so
+those sinks stay findings.
+
 ## Reading the benchmark honestly
 
 The scores are not interchangeable, and only some of them are hard gates.

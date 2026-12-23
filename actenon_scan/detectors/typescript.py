@@ -758,6 +758,8 @@ def _is_call_reachable(
         #   server.registerTool("name", ..., () => store.createEntities(...))
         if _is_method_of_tool_class(
             enclosing_func, tree, source_lines, registration_ctx["code_source"]
+        ) and _ts_method_called_from_registration(
+            enclosing_func, tree, source_bytes, registration_ctx
         ):
             return True
 
@@ -1114,6 +1116,44 @@ def _ts_deletes_own_temp(del_call, scope, source_bytes: bytes) -> bool:
             if pat is not None and _ts_node_text(pat, source_bytes) == name:
                 return False
     return len(values) == 1 and _ts_is_own_temp_value(values[0], source_bytes)
+
+
+def _ts_method_called_from_registration(func_node, tree, source_bytes: bytes, registration_ctx: dict) -> bool:
+    """A class method is a tool path only if a registration names it, or a
+    method a registration names calls it via `this.<name>(...)` (one hop).
+
+    `_is_method_of_tool_class` alone made every method of any class used in a
+    tool server reachable, so a store's temp-file cleanup or a client's
+    config cleanup was reported as a tool sink.
+    """
+    name_node = func_node.child_by_field_name("name")
+    if name_node is None:
+        return False
+    name = _ts_node_text(name_node, source_bytes)
+    registered = registration_ctx["registered_names"]
+    if name in registered:
+        return True
+    cls = _find_enclosing_class(func_node, tree)
+    if cls is None:
+        return False
+    for m in _ts_walk(cls):
+        if m.type != "method_definition" or m is func_node:
+            continue
+        mname_node = m.child_by_field_name("name")
+        if mname_node is None or _ts_node_text(mname_node, source_bytes) not in registered:
+            continue
+        for call in _ts_walk(m):
+            if call.type != "call_expression":
+                continue
+            fn = call.child_by_field_name("function")
+            if fn is None or fn.type != "member_expression":
+                continue
+            obj = fn.child_by_field_name("object")
+            prop = fn.child_by_field_name("property")
+            if obj is not None and obj.type == "this" and prop is not None \
+                    and _ts_node_text(prop, source_bytes) == name:
+                return True
+    return False
 
 
 def _is_inline_handler(node, source_lines: list[str]) -> bool:
