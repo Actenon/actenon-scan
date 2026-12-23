@@ -1,5 +1,9 @@
 # Actenon Scan
 
+> **Start with [`airlockd`](https://github.com/Actenon/actenon-airlock), Actenon's main product:** one binary between an
+> AI agent and its tools that shows which powers the agent uses, then enforces only those.
+> Actenon Scan is a supporting component. `airlockd` does not need it.
+
 Finds AI-agent tools whose model-controlled arguments reach a payment, delete, shell command,
 database write, deploy or outbound send with no authorization check on the analysed path.
 Static analysis of Python, TypeScript and Go. Source is parsed on your machine; nothing is uploaded.
@@ -18,9 +22,6 @@ run from the pinned commit above. `uvx` comes with [uv](https://docs.astral.sh/u
 [![PyPI: actenon-scan](https://img.shields.io/pypi/v/actenon-scan?label=PyPI)](https://pypi.org/project/actenon-scan/)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
 [![CI](https://github.com/Actenon/actenon-scan/actions/workflows/ci.yml/badge.svg)](https://github.com/Actenon/actenon-scan/actions/workflows/ci.yml)
-
-Actenon has two steps. This repository is step 1. Step 2, the runtime boundary, is
-[`actenon-airlock`](https://github.com/Actenon/actenon-airlock).
 
 ---
 
@@ -160,19 +161,23 @@ pip install actenon-scan            # PyPI 1.5.0: scan, explain, fix, baseline, 
 The TypeScript and Go parsers come with the `[all]` extra, as in the pinned command at the top.
 Without it, `.ts` and `.go` files are listed as not scanned.
 
-## Next step: runtime enforcement
+## Runtime enforcement
 
-Scan shows what an agent can reach. It does not stop anything at runtime.
-[`actenon-airlock`](https://github.com/Actenon/actenon-airlock) Protected Mode runs the agent in a
-container with no network, keeps credentials in a supervisor outside it, and writes signed
-receipts for the calls that cross the supervisor.
+Scan shows what an agent can reach. It does not stop anything at runtime. For that, use
+[`airlockd`](https://github.com/Actenon/actenon-airlock), which works on its own and does not read Scan's output.
 
 ## All other commands
 
 `explain`, `fix`, `brief`, `authority`, `audit`, `baseline`, `setup`, `mcp-server` and the full
 option list are in [`docs/REFERENCE.md`](docs/REFERENCE.md).
 
-## Ecosystem
+## Archived / Supporting Components
+
+`airlockd` needs none of the other repositories below. This generated table describes the legacy Python stack,
+so its "Step 1" and "Step 2" labels and its `actenon-airlock` row are about the Python package, not `airlockd`.
+
+<details>
+<summary>Show the components</summary>
 
 <!-- ECOSYSTEM-TABLE:START -->
 | Repository | Role | Depends on | Packages |
@@ -187,6 +192,8 @@ option list are in [`docs/REFERENCE.md`](docs/REFERENCE.md).
 
 **Optional:** `actenon-cloud` — a managed control plane (private repository, not publicly available). Not required by any component above; every capability in this ecosystem works without it.
 <!-- ECOSYSTEM-TABLE:END -->
+
+</details>
 
 ## License
 
